@@ -3,7 +3,13 @@
 A single-player medieval real-time strategy game that runs entirely in your browser, offline, on your Mac.
 Original code, procedurally drawn graphics and generated sound effects. The background music is the song “Building a Kingdom”, supplied by the game's owner and stored in `src/assets/music/`.
 
+## Play in your browser
+
+The latest version is online at **https://kingdoms-of-conquest.vercel.app** — nothing to install. It is rebuilt automatically whenever the `main` branch changes. Saved games and settings are kept in the browser you play in.
+
 ## Get the game
+
+To run it on your own computer instead (works offline):
 
 You need [Node.js](https://nodejs.org) 18 or newer. Then either download the ZIP from the green **Code** button on https://github.com/damonswain/kingdoms-of-conquest and unzip it, or clone it:
 
