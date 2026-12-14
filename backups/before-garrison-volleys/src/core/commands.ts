@@ -1,0 +1,265 @@
+// The command API. Both the user interface and the AI issue every action through here.
+import type { Game } from './game';
+import { W, H, type Unit, type Building, type Order, type ResNode, type Stance, type Formation, type Cost, type QItem } from './types';
+import { UNITS, unitRadius } from '../config/units';
+import { BUILDINGS } from '../config/buildings';
+import { AGES, TECHS, AGE_NAMES } from '../config/technologies';
+import { canPlace, spawnBuilding } from '../entities/factory';
+import { unitStats, buildingMaxHp, isStronghold } from '../entities/stats';
+import { gatherOrderFor, findTreeNear, canPlantAt } from '../resources/gathering';
+import { startRetreat } from '../healing/retreat';
+import { trainProblem, techProblem, techCost, trainTime, completeBuilding } from '../systems/buildings';
+import { killUnit, destroyBuilding } from '../combat/combat';
+
+export interface ClickTarget { unit?: Unit; building?: Building; node?: ResNode; tree?: { x: number; y: number } }
+
+/**
+ * Who is issuing commands right now. The player's advisors (src/automation) wrap their
+ * work in asAutomation(); everything else counts as a manual order when it concerns the
+ * human player's units, and manual orders always take priority over automation.
+ */
+export const actor = { auto: false };
+export function asAutomation<T>(fn: () => T): T {
+  const was = actor.auto;
+  actor.auto = true;
+  try { return fn(); } finally { actor.auto = was; }
+}
+
+/** A manual order to an automated unit puts it into "temporarily overridden" mode. */
+export function manualTouch(g: Game, u: Unit) {
+  if (actor.auto || u.owner !== 0) return;
+  const A = g.s.auto;
+  if (u.auto || (u.type === 'villager' && A.eco.on && A.eco.manageAll && !u.manual)) u.ovr = true;
+  if (u.job) u.job = undefined;
+}
+
+/** Give an order to one unit. Any manual order overrides an automatic retreat. */
+export function give(g: Game, u: Unit, o: Order, queue = false) {
+  if (u.inside || u.dead) return;
+  const advisor = actor.auto && u.owner === 0;
+  if (!advisor) {
+    manualTouch(g, u);
+    if (u.retreating) u.retreating = false;
+    if (u.owner >= 0) u.noRetreat = u.hp / unitStats(g, u).maxHp < g.s.players[u.owner].retreat.thresholds[u.rank];
+  }
+  if (queue && (u.order || u.queue.length)) { u.queue.push(o); return; }
+  u.order = o; u.queue = []; u.path = null; u.gk = -1; u.target = 0; u.los = undefined; u.fail = 0;
+}
+
+const live = (g: Game, ids: number[]) => ids.map((id) => g.units.get(id)).filter((u): u is Unit => !!u && !u.dead && !u.inside);
+
+/** Offsets for each unit of a group in the chosen formation, facing (dx,dy). */
+export function formationSlots(n: number, f: Formation, dx: number, dy: number): { x: number; y: number }[] {
+  const sp = f === 'spread' ? 2.2 : 0.95;
+  const cols = f === 'line' ? Math.min(n, Math.max(4, Math.ceil(n / 2))) : f === 'column' ? Math.min(n, 3) : Math.ceil(Math.sqrt(n));
+  const d = Math.hypot(dx, dy) || 1;
+  const fx = dx / d, fy = dy / d, px = -fy, py = fx;
+  const rows = Math.ceil(n / cols);
+  const out: { x: number; y: number }[] = [];
+  for (let i = 0; i < n; i++) {
+    const r = (i / cols) | 0, c = i % cols;
+    const inRow = r === rows - 1 ? n - r * cols : cols;
+    const side = (c - (inRow - 1) / 2) * sp, back = (r - (rows - 1) / 2) * sp;
+    out.push({ x: px * side - fx * back, y: py * side - fy * back });
+  }
+  return out;
+}
+
+export function orderMove(g: Game, ids: number[], x: number, y: number, queue = false, attack = false, formation: Formation = 'box') {
+  const us = live(g, ids);
+  if (!us.length) return;
+  x = Math.max(0.5, Math.min(W - 0.5, x)); y = Math.max(0.5, Math.min(H - 0.5, y));
+  let cx = 0, cy = 0;
+  for (const u of us) { cx += u.x; cy += u.y; }
+  cx /= us.length; cy /= us.length;
+  // melee to the front, ranged and support behind
+  us.sort((a, b) => UNITS[a.type].range - UNITS[b.type].range || unitRadius(b.type) - unitRadius(a.type));
+  const slots = formationSlots(us.length, formation, x - cx, y - cy);
+  us.forEach((u, i) => {
+    let sx = x + slots[i].x, sy = y + slots[i].y;
+    if (us.length === 1 || !g.canStand(sx, sy, u.owner)) { sx = x; sy = y; }
+    give(g, u, { t: attack ? 'amove' : 'move', x: sx, y: sy, gx: x, gy: y }, queue);
+  });
+}
+
+export function orderAttack(g: Game, ids: number[], targetId: number, queue = false) {
+  for (const u of live(g, ids)) if (UNITS[u.type].attack > 0) give(g, u, { t: 'attack', id: targetId }, queue);
+}
+
+export function orderStop(g: Game, ids: number[]) {
+  for (const u of live(g, ids)) { manualTouch(g, u); u.order = null; u.queue = []; u.path = null; u.gk = -1; u.target = 0; u.retreating = false; u.hx = u.x; u.hy = u.y; }
+}
+export function orderHold(g: Game, ids: number[]) { orderStop(g, ids); setStance(g, ids, 'stand'); }
+export function setStance(g: Game, ids: number[], s: Stance) { for (const u of live(g, ids)) if (UNITS[u.type].military) u.stance = s; }
+
+export function orderPatrol(g: Game, ids: number[], x: number, y: number) {
+  for (const u of live(g, ids)) give(g, u, { t: 'patrol', x1: x, y1: y, x2: u.x, y2: u.y, leg: 0 });
+}
+export function orderGuard(g: Game, ids: number[], targetId: number) {
+  for (const u of live(g, ids)) if (u.id !== targetId) give(g, u, { t: 'guard', id: targetId });
+}
+export function orderGarrison(g: Game, ids: number[], b: Building, queue = false) {
+  for (const u of live(g, ids)) give(g, u, { t: 'garrison', id: b.id }, queue);
+}
+export function orderRetreat(g: Game, ids: number[]) {
+  let any = false;
+  for (const u of live(g, ids)) { manualTouch(g, u); u.noRetreat = false; if (startRetreat(g, u)) any = true; }
+  return any;
+}
+export function orderPlant(g: Game, ids: number[], tx: number, ty: number, queue = false): boolean {
+  if (!canPlantAt(g, tx, ty)) return false;
+  const vs = live(g, ids).filter((u) => u.type === 'villager');
+  if (!vs.length) return false;
+  // one villager per sapling: the least busy one
+  const v = vs.sort((a, b) => a.queue.length - b.queue.length || Math.hypot(a.x - tx, a.y - ty) - Math.hypot(b.x - tx, b.y - ty))[0];
+  give(g, v, { t: 'plant', tx, ty, timer: 0 }, queue);
+  return true;
+}
+
+/** Context-sensitive right click. Returns a short label of what happened (for feedback). */
+export function smartOrder(g: Game, ids: number[], x: number, y: number, t: ClickTarget, queue = false, formation: Formation = 'box'): string {
+  const us = live(g, ids);
+  const movers: number[] = [];
+  let label = 'move';
+  for (const u of us) {
+    const cfg = UNITS[u.type];
+    const vil = u.type === 'villager';
+    if (t.unit && t.unit !== u) {
+      const v = t.unit;
+      if (v.owner < 0) { if (vil) { give(g, u, { t: 'hunt', id: v.id }, queue); label = 'gather'; continue; } }
+      else if (g.hostile(u.owner, v.owner)) { if (cfg.attack > 0 && !cfg.onlyBuildings) { give(g, u, { t: 'attack', id: v.id }, queue); label = 'attack'; continue; } }
+      else if (cfg.cls === 'monk' && g.allied(u.owner, v.owner)) { give(g, u, { t: 'heal', id: v.id }, queue); label = 'heal'; continue; }
+    } else if (t.building) {
+      const b = t.building;
+      if (g.hostile(u.owner, b.owner)) { if (cfg.attack > 0) { give(g, u, { t: 'attack', id: b.id }, queue); label = 'attack'; continue; } }
+      else if (b.owner === u.owner || g.allied(u.owner, b.owner)) {
+        if (vil && b.owner === u.owner) {
+          if (b.progress < 1) { give(g, u, { t: 'build', id: b.id }, queue); label = 'build'; continue; }
+          if (b.type === 'farm') { const o = gatherOrderFor(g, { farm: b }); if (o) { give(g, u, o, queue); label = 'gather'; continue; } }
+          if (b.hp < buildingMaxHp(g, b) - 0.5) { give(g, u, { t: 'repair', id: b.id }, queue); label = 'build'; continue; }
+        }
+        if (isStronghold(b.type) && b.progress >= 1 && cfg.cls !== 'siege') { give(g, u, { t: 'garrison', id: b.id }, queue); label = 'garrison'; continue; }
+      }
+    } else if (t.node && vil) {
+      const o = gatherOrderFor(g, { node: t.node });
+      if (o) { give(g, u, o, queue); label = 'gather'; continue; }
+    } else if (t.tree && vil) {
+      const tr = findTreeNear(g, t.tree.x, t.tree.y, 3) ?? t.tree;
+      give(g, u, { t: 'gather', kind: 'wood', node: 0, tx: tr.x, ty: tr.y, phase: 0, drop: 0 }, queue); label = 'gather'; continue;
+    }
+    movers.push(u.id);
+  }
+  if (movers.length) orderMove(g, movers, x, y, queue, false, formation);
+  return label;
+}
+
+/** Place a foundation. Returns the building, or a string explaining why not. */
+export function placeBuilding(g: Game, owner: number, type: string, x: number, y: number, builders: number[] = [], queue = false, free = false): Building | string {
+  const cfg = BUILDINGS[type], p = g.s.players[owner];
+  if (!free) {
+    const rebuilding = type === 'townCenter' && !g.s.buildings.some((b) => b.owner === owner && b.type === 'townCenter');
+    if (cfg.age > p.age && !rebuilding) return `Requires the ${AGE_NAMES[cfg.age]}.`;
+    if (!canPlace(g, type, x, y, owner, true)) return 'Cannot build there.';
+    if (!g.canAfford(p, cfg.cost)) return 'Not enough resources.';
+    g.pay(p, cfg.cost);
+  } else if (!canPlace(g, type, x, y, owner)) return 'Cannot build there.';
+  const b = spawnBuilding(g, type, owner, x, y, false);
+  if (g.s.settings.dev.instantBuild || free) { b.hp = buildingMaxHp(g, b); completeBuilding(g, b); if (free) g.s.players[owner].stats.built--; }
+  else for (const u of live(g, builders)) if (u.type === 'villager') give(g, u, { t: 'build', id: b.id }, queue);
+  return b;
+}
+
+export function unitCost(type: string): Cost { return UNITS[type].cost; }
+
+export function orderRepair(g: Game, ids: number[], b: Building, queue = false): boolean {
+  const vs = live(g, ids).filter((u) => u.type === 'villager');
+  if (!vs.length) return false;
+  for (const u of vs) give(g, u, b.progress < 1 ? { t: 'build', id: b.id } : { t: 'repair', id: b.id }, queue);
+  return true;
+}
+
+export function train(g: Game, b: Building, type: string, auto = false): string {
+  const p = g.s.players[b.owner];
+  const prob = trainProblem(g, b.owner, b.type, type);
+  if (prob) return prob;
+  if (b.progress < 1) return 'Still under construction.';
+  if (b.queue.length >= 30) return 'The queue is full.';
+  const cost = UNITS[type].cost;
+  if (!g.canAfford(p, cost)) return 'Not enough resources.';
+  g.pay(p, cost);
+  const q: QItem = { kind: 'unit', id: type, t: 0, total: trainTime(g, b.owner, type), cost };
+  if (auto) q.auto = true;
+  b.queue.push(q);
+  if (b.repeat) b.repeatId = type;
+  return '';
+}
+
+export function research(g: Game, b: Building, id: string): string {
+  const p = g.s.players[b.owner];
+  const t = TECHS[id];
+  if (!t || t.building !== b.type) return 'Not researched here.';
+  const prob = techProblem(g, b.owner, id);
+  if (prob) return prob;
+  if (b.progress < 1) return 'Still under construction.';
+  const cost = techCost(g, b.owner, id);
+  if (!g.canAfford(p, cost)) return 'Not enough resources.';
+  g.pay(p, cost);
+  b.queue.push({ kind: 'tech', id, t: 0, total: t.time, cost });
+  return '';
+}
+
+export function ageUp(g: Game, b: Building): string {
+  const p = g.s.players[b.owner];
+  if (b.type !== 'townCenter' || b.progress < 1) return 'Advance at a Town Center.';
+  if (p.age >= 2) return 'The Castle Age is the final age.';
+  for (const x of g.s.buildings) if (x.owner === b.owner && x.queue.some((q) => q.kind === 'age')) return 'Already advancing.';
+  const a = AGES[p.age + 1];
+  if (!g.canAfford(p, a.cost)) return 'Not enough resources.';
+  g.pay(p, a.cost);
+  b.queue.push({ kind: 'age', id: String(p.age + 1), t: 0, total: a.time, cost: a.cost });
+  return '';
+}
+
+export function cancelQueue(g: Game, b: Building, idx: number) {
+  const q = b.queue[idx];
+  if (!q) return;
+  g.refund(g.s.players[b.owner], q.cost);
+  b.queue.splice(idx, 1);
+}
+
+export function setRally(g: Game, b: Building, x: number, y: number) { b.rallyX = x; b.rallyY = y; }
+
+/** Extra behaviour for units leaving a production building: join the automated army, the defense, or a control group. */
+export function setRallyMode(b: Building, mode: Building['rallyMode'], group = 0) { b.rallyMode = mode || undefined; b.rallyGroup = mode === 'group' ? group : undefined; }
+
+/** Keep producing the same unit for as long as it can be paid for. */
+export function setRepeat(b: Building, on: boolean) {
+  b.repeat = on || undefined;
+  if (!on) { b.repeatId = undefined; return; }
+  for (let i = b.queue.length - 1; i >= 0; i--) if (b.queue[i].kind === 'unit') { b.repeatId = b.queue[i].id; break; }
+}
+
+/** Queue `count` units across several buildings, always choosing the shortest queue. Returns how many were queued and the last problem. */
+export function trainSpread(g: Game, bs: Building[], type: string, count: number): { n: number; err: string } {
+  let n = 0, err = '';
+  const able = bs.filter((b) => b.progress >= 1 && trainProblem(g, b.owner, b.type, type) === '');
+  if (!able.length) return { n, err: bs.length ? trainProblem(g, bs[0].owner, bs[0].type, type) || 'Still under construction.' : 'No building selected.' };
+  for (let i = 0; i < count; i++) {
+    able.sort((a, b) => a.queue.length - b.queue.length);
+    const r = train(g, able[0], type);
+    if (r) { err = r; break; }
+    n++;
+  }
+  return { n, err };
+}
+
+export function deleteEntity(g: Game, id: number) {
+  const u = g.units.get(id);
+  if (u && !u.dead) { killUnit(g, u, null); return; }
+  const b = g.buildings.get(id);
+  if (b) {
+    // an unfinished foundation refunds what has not been built yet
+    if (b.progress < 1) { const c = BUILDINGS[b.type].cost, p = g.s.players[b.owner]; const r: Cost = {}; for (const k of Object.keys(c) as (keyof Cost)[]) r[k] = Math.floor((c[k] ?? 0) * (1 - b.progress)); g.refund(p, r); }
+    destroyBuilding(g, b, true);
+  }
+}

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kingdoms of Conquest</title>
+  <link rel="stylesheet" href="/src/ui/style.css">
+</head>
+<body>
+  <canvas id="game"></canvas>
+  <div id="hud">
+    <div id="top"></div>
+    <div id="noteswrap"><div id="noteshead"></div><div id="notes"></div></div>
+    <div id="paused">PAUSED — you can still give orders</div>
+    <div id="modehint"></div>
+    <div id="bottom">
+      <div id="info" class="panel"></div>
+      <div id="cmd" class="panel"></div>
+      <div id="miniwrap" class="panel"><canvas id="mini" width="256" height="256"></canvas></div>
+    </div>
+  </div>
+  <div id="dev"></div>
+  <div id="modal"></div>
+  <div id="tooltip"></div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

@@ -1,0 +1,260 @@
+// Shared type definitions for the simulation. Everything in GameState must be
+// serialisable (plain objects, arrays and typed arrays) so saving is trivial.
+import type { GameSettings, RetreatSettings } from '../config/gameDefaults';
+import type { AutoState } from '../automation/state';
+
+/** Which of the player's advisors a unit is assigned to. */
+export type AutoRole = 'eco' | 'army' | 'def';
+
+export type Res = 'food' | 'wood' | 'gold' | 'stone';
+export const RES: Res[] = ['food', 'wood', 'gold', 'stone'];
+export type Cost = Partial<Record<Res, number>>;
+export type Diplo = 'ally' | 'neutral' | 'war';
+export type Stance = 'aggressive' | 'defensive' | 'stand' | 'passive';
+export type Formation = 'line' | 'box' | 'column' | 'spread';
+
+/** Fixed simulation timestep, in game seconds. */
+export const TICK = 0.1;
+export const W = 256;
+export const H = 256;
+export const N = W * H;
+
+export type Order =
+  | { t: 'move'; x: number; y: number; gx: number; gy: number }
+  | { t: 'amove'; x: number; y: number; gx: number; gy: number }
+  | { t: 'attack'; id: number }
+  | { t: 'hunt'; id: number }
+  /** node = resource node id or farm building id (0 for a tree at tx,ty). phase 0 go, 1 work, 2 return */
+  | { t: 'gather'; kind: Res; node: number; tx: number; ty: number; phase: number; drop: number; miss?: number; bad?: number; cut?: number }
+  | { t: 'build'; id: number }
+  | { t: 'repair'; id: number }
+  | { t: 'garrison'; id: number }
+  | { t: 'patrol'; x1: number; y1: number; x2: number; y2: number; leg: number }
+  | { t: 'guard'; id: number }
+  | { t: 'heal'; id: number }
+  | { t: 'plant'; tx: number; ty: number; timer: number };
+
+export interface Unit {
+  id: number;
+  type: string;
+  owner: number; // -1 = wildlife
+  x: number;
+  y: number;
+  px: number; // previous tick position (render interpolation)
+  py: number;
+  hp: number;
+  // ---- persistent identity ----
+  name: string;
+  kills: number;
+  rank: number; // 0 standard, 1 bronze, 2 silver, 3 gold
+  born: number; // game time of creation
+  dmgDealt: number;
+  dmgTaken: number;
+  killsByType: Record<string, number>;
+  // ---- orders ----
+  order: Order | null;
+  queue: Order[];
+  stance: Stance;
+  path: number[] | null;
+  pi: number;
+  gk: number; // goal key of the current path
+  repathAt: number;
+  cd: number; // attack cooldown
+  target: number; // auto-acquired target id
+  hx: number; // home / anchor position
+  hy: number;
+  carry: number;
+  carryKind: Res | null;
+  inside: number; // building id when garrisoned
+  retreating: boolean;
+  noRetreat: boolean; // player overrode the retreat; wait until healthy again
+  autoRetreat: boolean | null; // individual override of retreat rules
+  face: number;
+  moving: boolean;
+  anim: number; // attack animation timer
+  stuck: number;
+  fx: number; // time of last promotion (for animation)
+  healT: number; // time of last heal received
+  timer: number; // work timer (gather/build)
+  dead?: boolean;
+  los?: boolean;
+  solo?: boolean;
+  fail?: number;
+  role?: string; // AI bookkeeping
+  // ---- kingdom management (human player only) ----
+  auto?: AutoRole | ''; // assigned advisor ('' / undefined = none)
+  manual?: boolean; // the player has reserved this unit for manual control
+  ovr?: boolean; // an automated unit temporarily following a manual order
+  postX?: number; // defensive post
+  postY?: number;
+  job?: string; // automation bookkeeping (front, heal, resp, ...)
+}
+
+export interface QItem {
+  kind: 'unit' | 'tech' | 'age';
+  id: string;
+  t: number;
+  total: number;
+  cost: Cost;
+  auto?: boolean; // queued by army automation
+}
+
+export interface Building {
+  id: number;
+  type: string;
+  owner: number;
+  x: number; // top-left tile
+  y: number;
+  w: number;
+  h: number;
+  hp: number;
+  progress: number; // 0..1, 1 = complete
+  queue: QItem[];
+  rallyX: number; // -1 = none
+  rallyY: number;
+  rallyId: number; // entity the rally point refers to (resource / stronghold)
+  garrison: number[];
+  autoRelease: boolean;
+  cd: number;
+  target: number;
+  food: number; // farms
+  seen: number; // bitmask of players that have seen it
+  repairAcc: number;
+  lastHit: number;
+  dead?: boolean;
+  repeat?: boolean; // keep re-queueing the last trained unit
+  repeatId?: string;
+  rallyMode?: '' | 'army' | 'def' | 'group'; // what new units do besides walking to the rally point
+  rallyGroup?: number;
+}
+
+export type NodeType = 'gold' | 'stone' | 'berries' | 'carcass';
+export interface ResNode {
+  id: number;
+  type: NodeType;
+  x: number; // tile coordinates
+  y: number;
+  amount: number;
+  max: number;
+  regrowAt: number; // berries: time when replenishing starts
+}
+
+export interface Projectile {
+  x: number;
+  y: number;
+  px: number;
+  py: number;
+  tx: number;
+  ty: number;
+  targetId: number;
+  speed: number;
+  atk: number;
+  srcId: number;
+  srcOwner: number;
+  srcType: string; // unit type for bonus lookup ('' for buildings)
+  fromBuilding: boolean;
+  splash: number;
+  kind: 'arrow' | 'bolt' | 'rock';
+}
+
+export interface PlayerStats {
+  gathered: Record<Res, number>;
+  spent: Record<Res, number>;
+  trained: number;
+  kills: number;
+  losses: number;
+  built: number;
+  razed: number;
+  lostBuildings: number;
+  healed: number;
+  ageTimes: number[]; // game time when each age was reached
+  topKills: number;
+}
+
+export interface Player {
+  id: number;
+  name: string;
+  civ: string;
+  color: string;
+  isAI: boolean;
+  personality: string;
+  difficulty: string;
+  team: number;
+  res: Record<Res, number>;
+  age: number;
+  techs: Record<string, boolean>;
+  alive: boolean;
+  startX: number;
+  startY: number;
+  stats: PlayerStats;
+  retreat: RetreatSettings;
+  retreatX: number; // safe rally point when no stronghold available
+  retreatY: number;
+  diedAt: number;
+}
+
+export interface AIState {
+  nextThink: number;
+  nextDiplo: number;
+  mode: 'build' | 'attack' | 'defend' | 'retreat';
+  targetPlayer: number;
+  attackAt: number;
+  attackStartSize: number;
+  opinion: number[];
+  wallIdx: number;
+  wallDone: boolean;
+  helpUntil: number;
+  lastRebalance: number;
+  sheltering: boolean;
+  log: string[];
+}
+
+export interface FallenHero {
+  name: string;
+  type: string;
+  civ: string;
+  rank: number;
+  kills: number;
+  lived: number;
+  diedAt: number;
+}
+
+export interface GameState {
+  version: number;
+  seed: number;
+  rng: number;
+  time: number;
+  tick: number;
+  nextId: number;
+  settings: GameSettings;
+  players: Player[];
+  diplo: Diplo[][];
+  units: Unit[];
+  buildings: Building[];
+  nodes: ResNode[];
+  projectiles: Projectile[];
+  treeWood: Float32Array;
+  treeKind: Uint8Array; // 0 none, 1 tree, 2 stump, 3 sapling
+  treeRegrow: Float32Array;
+  stumps: number[];
+  explored: Uint8Array; // human player's explored tiles
+  ai: (AIState | null)[];
+  fallen: FallenHero[];
+  trade: [number, number][];
+  prices: Record<string, number>;
+  regenT: { gold: number; stone: number; animals: number; tick: number };
+  outcome: '' | 'won' | 'lost';
+  outcomeShown: boolean;
+  nextAutosave: number;
+  groups: number[][];
+  auto: AutoState;
+}
+
+export type GEvent =
+  | { t: 'note'; msg: string; kind: string; x?: number; y?: number }
+  | { t: 'sfx'; name: string; x: number; y: number }
+  | { t: 'fx'; kind: string; x: number; y: number; rank?: number; utype?: string; owner?: number; face?: number }
+  | { t: 'alert'; x: number; y: number }
+  | { t: 'dialog'; kind: 'alliance' | 'peace'; from: number }
+  | { t: 'gameover'; won: boolean }
+  | { t: 'autosave' };
