@@ -3,9 +3,20 @@
 A single-player medieval real-time strategy game that runs entirely in your browser, offline, on your Mac.
 Original code, procedurally drawn graphics and generated sound effects. The background music is the song “Building a Kingdom”, supplied by the game's owner and stored in `src/assets/music/`.
 
+## Get the game
+
+You need [Node.js](https://nodejs.org) 18 or newer. Then either download the ZIP from the green **Code** button on https://github.com/damonswain/kingdoms-of-conquest and unzip it, or clone it:
+
+```bash
+git clone https://github.com/damonswain/kingdoms-of-conquest.git
+cd kingdoms-of-conquest
+```
+
+To pick up a newer version later, run `git pull` in that folder (or download the ZIP again). Saved games stay in your browser.
+
 ## Play
 
-Double-click **`launch.command`** in Finder. The first run installs dependencies (internet needed once); after that it works offline. Your browser opens at **http://localhost:5183**.
+On a Mac, double-click **`launch.command`** in Finder (from a downloaded ZIP, macOS may ask you to right-click → Open the first time). The first run installs dependencies (internet needed once); after that it works offline. Your browser opens at **http://localhost:5183**.
 
 Or from a terminal:
 
