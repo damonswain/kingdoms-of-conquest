@@ -33,7 +33,8 @@ export class Game {
   nodes = new Map<number, ResNode>();
   mods: Mods[] = [];
   statCache = new Map<string, UStats>();
-  visible = new Uint8Array(N);
+  /** The human player's visible tiles (the same array as `s.visible`). */
+  visible: Uint8Array = new Uint8Array(N);
   fogVersion = 0;
   events: GEvent[] = [];
   dirty: number[] = []; // tiles whose terrain rendering changed
@@ -44,20 +45,24 @@ export class Game {
   /** Timing of the last tick in ms (for the developer overlay / benchmarks). */
   lastTickMs = 0;
   allyCache: boolean[][] = [];
-  /** Completed houses per player (refreshed periodically; gives the optional gather bonus). */
+  /** Completed houses per player as of the start of this tick (gives the optional gather bonus). */
   houses: number[] = [];
-  /** Where and when the human player was last attacked, and by whom (not saved). */
-  alarm: { x: number; y: number; t: number; by: number } | null = null;
+  /** Where and when the human player was last attacked, and by whom (kept in the save). */
+  get alarm(): { x: number; y: number; t: number; by: number } | null { return this.s.alarm ?? null; }
+  set alarm(a: { x: number; y: number; t: number; by: number } | null) { this.s.alarm = a; }
 
   constructor(state: GameState) {
     this.s = state;
     this.map = buildMap();
     this.paths = new Pathfinder(this);
-    this.rebuild();
+    this.rebuild(true);
   }
 
-  /** Rebuild every derived cache from the serialisable state (after creation or load). */
-  rebuild() {
+  /**
+   * Rebuild every derived cache from the serialisable state (after creation or load).
+   * `loading` keeps the fog the state was saved with, so the game carries on exactly as it would have.
+   */
+  rebuild(loading = false) {
     const s = this.s, t = this.map.terrain;
     this.units.clear(); this.buildings.clear(); this.nodes.clear();
     this.gateOwner.fill(-1); this.tileB.fill(0); this.tileNode.fill(0);
@@ -70,8 +75,18 @@ export class Game {
     this.refreshDiplo();
     this.mods = s.players.map((p) => computeMods(p));
     this.statCache.clear();
+    this.countHouses();
     this.rebuildGrid();
-    updateFog(this);
+    const keep = loading && s.visible?.length === N;
+    if (!(s.visible?.length === N)) s.visible = new Uint8Array(N);
+    this.visible = s.visible;
+    if (!keep) updateFog(this);
+  }
+  /** Recount completed houses (cheap; done every tick so a loaded save sees the same number). */
+  countHouses() {
+    const h = this.s.players.map(() => 0);
+    for (const b of this.s.buildings) if (b.type === 'house' && b.progress >= 1 && !b.dead && b.owner >= 0) h[b.owner]++;
+    this.houses = h;
   }
 
   // ------------------------------------------------------------------ helpers
@@ -241,6 +256,7 @@ export class Game {
     s.tick++;
     s.time += TICK;
     this.paths.newTick();
+    this.countHouses();
     this.rebuildGrid();
     updateAI(this);
     updateAutomation(this);

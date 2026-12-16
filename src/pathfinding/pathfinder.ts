@@ -26,7 +26,8 @@ export class Pathfinder {
 
   newTick() {
     this.budget = 60000;
-    if (this.cache.size > 400 || this.g.s.tick % 20 === 0) this.cache.clear();
+    // shared within one tick only: a path kept across ticks is not in the save, so a loaded game would diverge
+    this.cache.clear();
   }
 
   private pushHeap(n: number, f: number) {

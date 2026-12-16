@@ -256,6 +256,13 @@ export interface GameState {
   nextAutosave: number;
   groups: number[][];
   auto: AutoState;
+  /**
+   * The human player's visible tiles as of the last fog update (every 4 ticks). Saved so a
+   * loaded game sees exactly what the original saw; old saves recompute it on load.
+   */
+  visible?: Uint8Array;
+  /** Where and when the human player was last attacked, and by whom (the Defense advisor and campaign read it). */
+  alarm?: { x: number; y: number; t: number; by: number } | null;
 }
 
 export type GEvent =

@@ -146,10 +146,6 @@ function requeue(g: Game, b: Building) {
 export function updateBuildings(g: Game, dt: number) {
   const s = g.s, set = s.settings;
   const stagTick = s.tick;
-  if (s.tick % 20 === 0) {
-    g.houses = s.players.map(() => 0);
-    for (const b of s.buildings) if (b.type === 'house' && b.progress >= 1) g.houses[b.owner]++;
-  }
   for (let i = 0; i < s.buildings.length; i++) {
     const b = s.buildings[i];
     if (b.dead || b.progress < 1) continue;
