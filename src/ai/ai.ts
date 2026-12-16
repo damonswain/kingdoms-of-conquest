@@ -12,7 +12,7 @@ import { DIFFICULTIES, type DifficultyCfg } from '../config/aiDifficulty';
 import { PERSONALITIES, type PersonalityCfg } from '../config/aiPersonalities';
 import { give, placeBuilding, train, research, ageUp, orderMove } from '../core/commands';
 import { canPlace } from '../entities/factory';
-import { buildingMaxHp, garrisonCapacity, isStronghold } from '../entities/stats';
+import { buildingMaxHp, garrisonCapacity, isStronghold, unitStats } from '../entities/stats';
 import { findNodeNear, findTreeNear, findFarmNear, gatherOrderFor } from '../resources/gathering';
 import { trainProblem, techProblem, techCost } from '../systems/buildings';
 import { releaseUnit } from '../healing/garrison';
@@ -406,28 +406,31 @@ function economy(g: Game, c: Ctx) {
   const { p, d, pers, st, vils } = c;
   const tcs = (c.B.townCenter ?? []).filter((b) => b.progress >= 1);
   const vilTarget = Math.round(d.vilTarget[p.age] * pers.vilMult);
-  const wantAge = p.age < 2 && vils.length >= vilTarget * 0.8;
-  const next = AGES[p.age + 1];
   let queued = 0;
   for (const tc of tcs) queued += tc.queue.filter((q) => q.id === 'villager').length;
-  for (const tc of tcs) {
-    if (tc.queue.length >= 2 || vils.length + queued >= vilTarget) continue;
-    if (wantAge && p.res.food < (next.cost.food ?? 0) + 50) continue;
-    if (train(g, tc, 'villager') === '') queued++;
-  }
-  // age advancement — save up for it once the villager count is healthy
+  // save for the next age once the workforce is nearly complete
+  const wantAge = p.age < 2 && vils.length + queued >= vilTarget * 0.85;
+  const next = AGES[p.age + 1];
   const aging = g.s.buildings.some((b) => b.owner === p.id && b.queue.some((q) => q.kind === 'age'));
   if (wantAge && !aging && tcs.length) {
     if (ageUp(g, tcs[0]) === '') log(st, g, 'advancing to the next age');
     else { c.reserve.food = next.cost.food ?? 0; c.reserve.gold = next.cost.gold ?? 0; }
   }
+  // villagers come first: they never wait for the age-up savings, and a Town Center that has
+  // nothing to do holds back the food for its next villager so soldiers cannot take it
+  for (const tc of tcs) {
+    if (tc.queue.length >= 2 || vils.length + queued >= vilTarget) continue;
+    if (!d.boom && wantAge && p.res.food < (next.cost.food ?? 0) + 50) continue;
+    if (train(g, tc, 'villager') === '') queued++;
+    else if (!tc.queue.length) c.reserve.food += UNITS.villager.cost.food ?? 0;
+  }
 
-  // desired split of the workforce
-  const w: Record<Res, number> = p.age === 0 ? { food: 0.58, wood: 0.36, gold: 0.06, stone: 0 } : p.age === 1 ? { food: 0.42, wood: 0.28, gold: 0.22, stone: 0.08 } : { food: 0.34, wood: 0.24, gold: 0.28, stone: 0.14 };
-  if (p.age === 0 && p.res.gold >= 140) { w.gold = 0; }
-  if (wantAge && p.res.gold < (next?.cost.gold ?? 0)) w.gold += 0.15;
-  for (const r of Object.keys(w) as Res[]) { if (p.res[r] > 1500) w[r] *= 0.4; else if (p.res[r] < 120 && w[r] > 0) w[r] *= 1.4; }
-  allocate(g, c, w, st);
+  // desired split of the workforce, leaning towards whatever is short
+  const w: Record<Res, number> = p.age === 0 ? { food: 0.6, wood: 0.36, gold: 0.04, stone: 0 } : p.age === 1 ? { food: 0.46, wood: 0.34, gold: 0.17, stone: 0.03 } : { food: 0.38, wood: 0.3, gold: 0.22, stone: 0.1 };
+  if (p.age === 0 && p.res.gold >= 140) w.gold = 0;
+  if (wantAge && next) for (const r of ['food', 'gold'] as Res[]) if (p.res[r] < (next.cost[r] ?? 0)) w[r] += 0.15;
+  for (const r of Object.keys(w) as Res[]) if (w[r] > 0) w[r] *= Math.min(2, Math.max(0.25, 450 / (Math.max(0, p.res[r] - c.reserve[r]) + 150)));
+  allocate(g, c, w, st, 12, Math.max(2, Math.round(vils.length * 0.06)));
   // sell big surpluses for gold when a market exists
   if ((c.B.market ?? []).some((b) => b.progress >= 1) && p.res.gold < 500) {
     for (const r of ['food', 'wood', 'stone'] as Res[]) if (p.res[r] > 1400) { marketTrade(g, p.id, r, false); break; }
@@ -454,19 +457,23 @@ function construction(g: Game, c: Ctx) {
     if ((pers.techWeight >= 1 || p.age >= 2) && tryBuild('market', 1)) return;
   }
   if (p.age >= 2) {
-    if (tryBuild('castle', pers.castles, front, 3, 16, 4)) return;
-    if (tryBuild('monastery', 1) || (war && tryBuild('siegeWorkshop', 1))) return;
-    if (tryBuild('fortress', pers.fortresses, front, 6, 22, 3)) return;
-    if (p.res.wood > 700 && d.maxArmy >= 80 && (tryBuild('barracks', 2) || tryBuild('stable', 2) || tryBuild('archeryRange', 2))) return;
     // expansion: a new Town Center beside distant gold
-    if (have('townCenter') < 1 + pers.extraTCs && vils.length >= 24 && can(g, c, BUILDINGS.townCenter.cost)) {
+    const wantTC = have('townCenter') < 1 + pers.extraTCs + d.extraTCs && vils.length >= 24 && vils.length < Math.round(d.vilTarget[2] * pers.vilMult) - 6;
+    // save up for it: soldiers wait, the next settlement trains villagers for good
+    if (wantTC && !can(g, c, BUILDINGS.townCenter.cost)) { c.reserve.wood += BUILDINGS.townCenter.cost.wood ?? 0; c.reserve.stone += BUILDINGS.townCenter.cost.stone ?? 0; }
+    if (wantTC && can(g, c, BUILDINGS.townCenter.cost)) {
       const a = g.rand() * 6.283, r = 30 + g.rand() * 25;
       const n = findNodeNear(g, home.x + Math.cos(a) * r, home.y + Math.sin(a) * r, ['gold', 'stone'], 30);
       if (n && !(c.B.townCenter ?? []).some((b) => distRect(n.x, n.y, b) < 22) && !g.s.buildings.some((b) => b.owner !== p.id && b.type === 'townCenter' && distRect(n.x, n.y, b) < 28)) {
         if (build(g, c, 'townCenter', n.x, n.y, 4, 9, nearestVillager(c, home.x, home.y, 4))) { log(st, g, 'expanding to a new settlement'); return; }
       }
     }
+    if (tryBuild('castle', pers.castles, front, 3, 16, 4)) return;
+    if (tryBuild('monastery', 1) || (war && tryBuild('siegeWorkshop', 1))) return;
+    if (tryBuild('fortress', pers.fortresses, front, 6, 22, 3)) return;
   }
+  // more production while every barracks, range and stable is busy and there is spare income
+  if (p.age >= 1 && moreProduction(g, c)) return;
   if (p.res.wood > 250 && tryBuild('house', Math.min(6, Math.floor(vils.length / 6)), home, 5, 16)) return;
 
   // defensive personalities ring the town with a wall (gates on all four sides)
@@ -474,6 +481,18 @@ function construction(g: Game, c: Ctx) {
     layWallRing(g, c, st, p.age >= 2 && p.res.stone > 500);
     if (st.wallDone) log(st, g, 'town wall laid out');
   }
+}
+
+const PROD = ['barracks', 'archeryRange', 'stable'];
+function moreProduction(g: Game, c: Ctx): boolean {
+  const { p, d } = c;
+  const prod = PROD.flatMap((t) => c.B[t] ?? []);
+  if (prod.length >= d.prod || prod.some((b) => b.progress < 1 || b.queue.length === 0)) return false;
+  const spare = (r: Res) => p.res[r] - c.reserve[r];
+  if (spare('wood') < 260 || spare('food') + spare('gold') < 250) return false;
+  const type = PROD.filter((t) => BUILDINGS[t].age <= p.age).sort((a, z) => (c.B[a]?.length ?? 0) - (c.B[z]?.length ?? 0))[0];
+  const at = prod[0] ? { x: prod[0].x + 1, y: prod[0].y + 1 } : c.home;
+  return !!build(g, c, type, at.x, at.y, 3, 16, nearestVillager(c, at.x, at.y, 2));
 }
 
 function researchTechs(g: Game, c: Ctx) {
@@ -585,7 +604,7 @@ function tactics(g: Game, c: Ctx): boolean {
       else if (d.target === 'random') target = enemies[g.randInt(0, enemies.length - 1)];
       else if (d.target === 'nearest') target = enemies.slice().sort((a, b) => Math.hypot(a.startX - home.x, a.startY - home.y) - Math.hypot(b.startX - home.x, b.startY - home.y))[0];
       else target = enemies.slice().sort((a, b) => militaryStrength(g, a.id) - militaryStrength(g, b.id))[0];
-      st.targetPlayer = target.id; st.mode = 'attack'; st.attackStartSize = field.length;
+      st.targetPlayer = target.id; st.mode = 'attack'; st.attackStartSize = field.length; st.march = undefined;
       log(st, g, `attacking ${target.name} with ${field.length} soldiers`);
       if (target.id === 0) { /* the player finds out when the army arrives */ }
     }
@@ -593,32 +612,98 @@ function tactics(g: Game, c: Ctx): boolean {
 
   if (st.mode === 'attack') {
     const tp = s.players[st.targetPlayer];
-    if (!tp || !tp.alive || !g.hostile(p.id, tp.id) || set.dev.noAiAttacks) { st.mode = 'build'; st.attackAt = s.time + 30; return threatened; }
-    if (field.length < Math.max(3, st.attackStartSize * d.regroup)) {
-      st.mode = 'retreat'; st.attackAt = s.time + pers.attackCooldown / Math.max(0.3, aggr);
-      log(st, g, 'attack broken off — regrouping');
+    if (!tp || !tp.alive || !g.hostile(p.id, tp.id) || set.dev.noAiAttacks) { st.mode = 'build'; st.march = null; st.attackAt = s.time + 30; return threatened; }
+    // soldiers waiting at the rally point are reserves; everyone else is the army in the field
+    const reserves = field.filter((u) => !u.target && Math.hypot(u.x - rally.x, u.y - rally.y) <= 14 && u.order?.t !== 'amove');
+    const resSet = new Set(reserves);
+    const front = st.march === undefined ? field : field.filter((u) => !resSet.has(u));
+    const main = mainBody(front);
+    const losing = d.counters && main.units.length >= 4 && localOdds(g, p.id, main.x, main.y, main.units) < 0.6;
+    if (field.length < Math.max(3, st.attackStartSize * d.regroup) || losing || (!front.length && st.march !== undefined)) {
+      st.mode = 'retreat'; st.march = null; st.attackAt = s.time + pers.attackCooldown / Math.max(0.3, aggr);
+      log(st, g, losing ? 'outmatched — falling back' : 'attack broken off — regrouping');
       orderMove(g, field.map((u) => u.id), rally.x, rally.y);
       return threatened;
     }
-    const idle = field.filter((u) => !u.order && !u.target);
-    if (idle.length) {
-      // march on the nearest enemy building (Town Centers first), then mop up units
-      let cx = 0, cy = 0;
-      for (const u of idle) { cx += u.x; cy += u.y; }
-      cx /= idle.length; cy /= idle.length;
-      let best: { x: number; y: number } | null = null, bd = 1e9;
-      for (const b of s.buildings) {
-        if (b.owner !== tp.id) continue;
-        const dd = distRect(cx, cy, b) * (BUILDINGS[b.type].wall ? 3 : b.type === 'townCenter' ? 0.7 : 1);
-        if (dd < bd) { bd = dd; best = { x: b.x + b.w / 2, y: b.y + b.h / 2 }; }
+    // reinforcements gather at the rally point and join in groups, never one by one
+    if (st.march !== undefined && reserves.length >= Math.max(5, Math.round(main.units.length * 0.25)) && main.units.length) {
+      orderMove(g, reserves.map((u) => u.id), main.x, main.y, false, true);
+      log(st, g, `sending ${reserves.length} reinforcements`);
+    }
+    // nearest enemy building (Town Centers first), then mop up units
+    let best: { x: number; y: number } | null = null, bd = 1e9;
+    for (const b of s.buildings) {
+      if (b.owner !== tp.id) continue;
+      const dd = distRect(main.x, main.y, b) * (BUILDINGS[b.type].wall ? 3 : b.type === 'townCenter' ? 0.7 : 1);
+      if (dd < bd) { bd = dd; best = { x: b.x + b.w / 2, y: b.y + b.h / 2 }; }
+    }
+    if (!best) for (const u of s.units) if (u.owner === tp.id && !u.dead && !u.inside) { const dd = Math.hypot(u.x - main.x, u.y - main.y); if (dd < bd) { bd = dd; best = { x: u.x, y: u.y }; } }
+    if (best) {
+      // march first to a staging point outside the enemy town and wait for the slow ones
+      if (st.march === undefined || (st.march === null && Math.hypot(best.x - main.x, best.y - main.y) > 30 && !main.units.some((u) => u.target))) {
+        const dx = best.x - main.x, dy = best.y - main.y, dl = Math.hypot(dx, dy) || 1;
+        const sp = g.nearestFree(best.x - (dx / dl) * 18, best.y - (dy / dl) * 18, p.id, 8) ?? { x: best.x - (dx / dl) * 18, y: best.y - (dy / dl) * 18 };
+        st.march = { x: sp.x, y: sp.y, until: s.time + dl / 1.6 + 25 };
+        orderMove(g, front.map((u) => u.id), sp.x, sp.y, false, true, 'line');
       }
-      if (!best) for (const u of s.units) if (u.owner === tp.id && !u.dead && !u.inside) { const dd = Math.hypot(u.x - cx, u.y - cy); if (dd < bd) { bd = dd; best = { x: u.x, y: u.y }; } }
-      if (best) orderMove(g, idle.map((u) => u.id), best.x, best.y, false, true, 'line');
+      const m = st.march;
+      if (m) {
+        const there = front.filter((u) => Math.hypot(u.x - m.x, u.y - m.y) < 9).length;
+        const fighting = front.some((u) => u.target);
+        if (there >= front.length * 0.75 || s.time > m.until || fighting) { st.march = null; log(st, g, 'assault'); }
+        else {
+          const lost = front.filter((u) => !u.order && !u.target && Math.hypot(u.x - m.x, u.y - m.y) >= 9).map((u) => u.id);
+          if (lost.length) orderMove(g, lost, m.x, m.y, false, true, 'line');
+        }
+      }
+      if (!st.march) {
+        const idle = front.filter((u) => !u.order && !u.target);
+        if (idle.length) orderMove(g, idle.map((u) => u.id), best.x, best.y, false, true, 'line');
+      }
     }
   } else if (st.mode === 'retreat') {
     if (s.time > st.attackAt - pers.attackCooldown / Math.max(0.3, aggr) + 40) st.mode = 'build';
   }
   return threatened;
+}
+
+/** The largest cluster of an army: soldiers within 16 tiles of its densest member's neighbourhood. */
+function mainBody(field: Unit[]): { units: Unit[]; x: number; y: number } {
+  if (!field.length) return { units: [], x: 0, y: 0 };
+  // centroid of everyone, then of those near it, twice: drifts onto the biggest group
+  let cx = 0, cy = 0;
+  for (const u of field) { cx += u.x; cy += u.y; }
+  cx /= field.length; cy /= field.length;
+  let units = field;
+  for (let k = 0; k < 3; k++) {
+    let best = field[0], bn = -1;
+    if (k === 0) for (let i = 0; i < field.length; i += Math.max(1, (field.length / 24) | 0)) {
+      const a = field[i];
+      let n = 0;
+      for (const b of field) if (Math.abs(a.x - b.x) + Math.abs(a.y - b.y) < 14) n++;
+      if (n > bn) { bn = n; best = a; }
+    }
+    if (k === 0) { cx = best.x; cy = best.y; }
+    units = field.filter((u) => Math.hypot(u.x - cx, u.y - cy) < 16);
+    if (!units.length) break;
+    cx = 0; cy = 0;
+    for (const u of units) { cx += u.x; cy += u.y; }
+    cx /= units.length; cy /= units.length;
+  }
+  return { units, x: cx, y: cy };
+}
+
+function power(g: Game, u: Unit): number {
+  const c = UNITS[u.type].cost;
+  return ((c.food ?? 0) + (c.wood ?? 0) + (c.gold ?? 0) * 1.5) * (1 + u.rank) * (u.hp / Math.max(1, unitStats(g, u).maxHp));
+}
+/** Our strength against the hostile soldiers and strongholds around (x,y): above 1 we are stronger. */
+function localOdds(g: Game, pid: number, x: number, y: number, ours: Unit[]): number {
+  let mine = 0, theirs = 0;
+  for (const u of ours) mine += power(g, u);
+  g.forNear(x, y, 14, (u) => { if (u.owner >= 0 && !u.dead && !u.inside && g.hostile(pid, u.owner) && UNITS[u.type].military) theirs += power(g, u); });
+  for (const b of g.s.buildings) if (b.progress >= 1 && g.hostile(pid, b.owner) && BUILDINGS[b.type].attack && distRect(x, y, b) < 12) theirs += 150 + 60 * b.garrison.length;
+  return theirs > 0 ? mine / theirs : 99;
 }
 
 function think(g: Game, p: Player, st: AIState, d: DifficultyCfg, pers: PersonalityCfg) {
