@@ -244,7 +244,7 @@ export class App {
     const span = Math.max(this.vw, this.vh) / ts;
     for (const e of ev) {
       switch (e.t) {
-        case 'note': this.hud.note(e.msg, e.kind, e.x, e.y); break;
+        case 'note': this.hud.note(e.msg, e.kind, e.x, e.y, e); break;
         case 'sfx': {
           const global = e.x === 0 && e.y === 0;
           const d = global ? 0 : Math.hypot(e.x - this.cam.x, e.y - this.cam.y) / span;

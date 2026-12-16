@@ -76,7 +76,7 @@ export function killUnit(g: Game, t: Unit, src: DamageSource | null) {
   if (t.owner === 0) {
     if (t.rank > 0) {
       g.s.fallen.push({ name: t.name, type: t.type, civ: owner.civ, rank: t.rank, kills: t.kills, lived: g.s.time - t.born, diedAt: g.s.time });
-      g.note(`${t.name}, a veteran ${tc.name}, has fallen.`, 'bad', t.x, t.y);
+      g.push({ t: 'note', msg: `${t.name}, a veteran ${tc.name}, has fallen.`, kind: 'bad', x: t.x, y: t.y, group: 'fallen', rank: t.rank, who: `${t.name} (${tc.name})` });
     }
     g.sfx('death', t.x, t.y);
   }

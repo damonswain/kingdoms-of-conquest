@@ -270,7 +270,7 @@ export interface GameState {
 }
 
 export type GEvent =
-  | { t: 'note'; msg: string; kind: string; x?: number; y?: number }
+  | { t: 'note'; msg: string; kind: string; x?: number; y?: number; /** lets the HUD merge a run of these (ui/notes.ts) */ group?: string; rank?: number; who?: string }
   | { t: 'sfx'; name: string; x: number; y: number }
   | { t: 'fx'; kind: string; x: number; y: number; rank?: number; utype?: string; owner?: number; face?: number }
   | { t: 'alert'; x: number; y: number }
