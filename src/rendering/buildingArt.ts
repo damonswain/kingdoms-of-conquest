@@ -497,31 +497,43 @@ function gateway(x: Ctx, cx: number, by: number, w: number, h: number, bars = tr
 function logPile(x: Ctx, lx: number, by: number, rows = 3) {
   for (let r = 0; r < rows; r++) for (let i = 0; i < rows - r; i++) { const cx = lx + i * 6.2 + r * 3.1, cy = by - 2.8 - r * 5.2; circ(x, cx, cy, 3.1, PAL.woodDark); circ(x, cx, cy, 2.4, '#d6b27c'); circ(x, cx, cy, 1.3, '#b98f58'); circ(x, cx - 0.5, cy - 0.5, 0.5, '#8a6238'); }
 }
-/** A trodden yard: packed earth with a soft, irregular edge that fades into the grass. */
+/**
+ * A trodden yard. The terrain already wears the ground bare round every building (the renderer's
+ * worn-ground map), so the yard adds no fill of its own, only what lies on the earth: soft
+ * darker patches that fade to nothing well inside the sprite, wheel ruts, straw, chips and
+ * pebbles. `col` is kept for the strength of the patches.
+ */
 function yard(p: Painter, px: number, py: number, w: number, h: number, col = 'rgba(128,100,64,0.6)') {
-  const g = p.g, seed = Math.round(px * 7 + py * 3 + w);
-  // overlapping blots, fainter towards the outside, so there is no box edge
-  const n = Math.max(6, Math.round((w * h) / 40));
-  for (let pass = 0; pass < 2; pass++) {
-    g.fillStyle = pass ? col : col.replace(/[\d.]+\)$/, '0.22)');
-    for (let i = 0; i < n; i++) {
-      const cx = px + w * (0.15 + hash(seed + i, 3) * 0.7), cy = py + h * (0.15 + hash(seed + i, 4) * 0.7);
-      // kept inside the rectangle, so the sprite's edge never cuts a blot straight
-      const rx = Math.min(w * (0.22 + hash(seed + i, 5) * 0.18) * (pass ? 0.8 : 1.1), cx - px, px + w - cx), ry = Math.min(h * (0.22 + hash(seed + i, 6) * 0.18) * (pass ? 0.8 : 1.1), cy - py, py + h - cy);
-      g.beginPath(); g.ellipse(cx, cy, rx, ry, 0, 0, 6.3); g.fill();
-    }
+  const g = p.g, seed = Math.round(px * 7 + py * 3 + w), a = Math.min(0.6, +(/([\d.]+)\)$/.exec(col)?.[1] ?? 0.6));
+  // damp, packed patches: radial fades, so there is never an edge
+  const n = Math.max(3, Math.round((w * h) / 260));
+  for (let i = 0; i < n; i++) {
+    const cx = px + w * (0.2 + hash(seed + i, 3) * 0.6), cy = py + h * (0.25 + hash(seed + i, 4) * 0.6), r = Math.min(w, h) * (0.18 + hash(seed + i, 5) * 0.16);
+    const gr = g.createRadialGradient(cx, cy, 0, cx, cy, r);
+    gr.addColorStop(0, `rgba(84,62,38,${(0.22 * a).toFixed(3)})`); gr.addColorStop(1, 'rgba(84,62,38,0)');
+    g.save(); g.translate(cx, cy); g.scale(1.6, 1); g.translate(-cx, -cy); g.fillStyle = gr; g.fillRect(cx - r, cy - r, r * 2, r * 2); g.restore();
   }
-  for (let i = 0; i < (w * h) / 26; i++) { g.fillStyle = hash(i, 51) > 0.5 ? 'rgba(80,60,36,0.28)' : 'rgba(196,174,128,0.3)'; g.fillRect(px + 3 + hash(i, 7) * (w - 6), py + 3 + hash(7, i) * (h - 6), 1.6, 1); }
+  // a pair of ruts curving towards the door
+  const ry = py + h * 0.8, rx = px + w * (0.3 + hash(seed, 9) * 0.3);
+  g.strokeStyle = `rgba(60,44,26,${(0.28 * a).toFixed(3)})`; g.lineWidth = 0.9;
+  for (const o of [0, 4]) { g.beginPath(); g.moveTo(rx + o - 8, ry + 6); g.quadraticCurveTo(rx + o, ry, rx + o + 10, ry - 3); g.stroke(); }
+  // straw, chips and pebbles, sparser towards the edge
+  for (let i = 0; i < (w * h) / 30; i++) {
+    const t = hash(i, seed + 51), u = hash(i, 7) - 0.5, v = hash(7, i + seed) - 0.5, d = Math.max(Math.abs(u), Math.abs(v)) * 2;
+    if (hash(i, 52) < d * d) continue;
+    const ex = px + w / 2 + u * (w - 6), ey = py + h / 2 + v * (h - 6);
+    g.fillStyle = t > 0.8 ? 'rgba(210,186,120,0.5)' : t > 0.5 ? 'rgba(160,150,132,0.55)' : t > 0.25 ? 'rgba(70,52,30,0.35)' : 'rgba(196,174,128,0.3)';
+    if (t > 0.8) g.fillRect(ex, ey, 2.2, 0.6); else g.fillRect(ex, ey, 1.2 + t, 0.9);
+  }
 }
 /** Paving on the ground layer whose edge breaks up into loose setts and earth instead of a straight line. */
 function paving(g: Ctx, px: number, py: number, w: number, h: number, seed: number, col: string) {
   g.save();
-  g.beginPath();
-  const n = 9, pts: number[] = [];
-  for (let i = 0; i < n; i++) pts.push(px + (w * i) / n, py + hash(seed, i) * 3.5);
-  for (let i = 0; i < n; i++) pts.push(px + w - hash(seed + 1, i) * 3.5, py + (h * i) / n);
-  for (let i = 0; i < n; i++) pts.push(px + w - (w * i) / n, py + h - hash(seed + 2, i) * 3.5);
-  for (let i = 0; i < n; i++) pts.push(px + hash(seed + 3, i) * 3.5, py + h - (h * i) / n);
+  const n = 11, pts: number[] = [], j = Math.max(3.5, Math.min(w, h) * 0.1);
+  for (let i = 0; i < n; i++) pts.push(px + (w * i) / n, py + hash(seed, i) * j);
+  for (let i = 0; i < n; i++) pts.push(px + w - hash(seed + 1, i) * j, py + (h * i) / n);
+  for (let i = 0; i < n; i++) pts.push(px + w - (w * i) / n, py + h - hash(seed + 2, i) * j);
+  for (let i = 0; i < n; i++) pts.push(px + hash(seed + 3, i) * j, py + h - (h * i) / n);
   path(g, pts); g.clip();
   cobbles(g, px - 2, py - 2, w + 4, h + 4, seed, col);
   g.restore();
@@ -1102,7 +1114,7 @@ export function drawBuilding(p: Painter, type: string, variant = 'h') {
       // a market hall raised on posts at the back, stalls under striped awnings in front
       const ox = 3, oy = base, L = look(p, true);
       const B = (u: number, d: number, w: number, dd: number, h: number) => blk(ox, oy, u, d, w, dd, h);
-      cobbles(g, 3, base - H * 0.7, W - 6, H * 0.74, 21, '#a79e8a');
+      paving(g, 5, base - H * 0.68, W - 10, H * 0.7, 21, '#a79e8a');
       const mh = B(6, 34, 44, 20, 20);
       house(p, mh, { roof: 'hip', L, door: 0, win: 0, sideWin: 0, seed: 20, front: (x2, b2) => {
         x2.fillStyle = '#231b13'; x2.fillRect(b2.x + 2, b2.y - 9, b2.w - 4, 9);
