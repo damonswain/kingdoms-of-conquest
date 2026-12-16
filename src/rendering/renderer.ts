@@ -1113,11 +1113,9 @@ export class Renderer {
     // rank insignia: chevrons above the head with a minimum on-screen size
     if (u.rank > 0) {
       const kk = Math.max(3.6, ts * 0.13), top = y - (small ? ts * 0.75 : ts * (cfg.cls === 'cavalry' ? 1.38 : 1.1)) - kk;
-      ctx.strokeStyle = '#1a1a1a'; ctx.lineWidth = Math.max(2.4, kk * 0.7);
-      for (let pass = 0; pass < 2; pass++) {
-        for (let c = 0; c < u.rank; c++) { ctx.beginPath(); ctx.moveTo(x - kk, top + c * kk * 0.55); ctx.lineTo(x, top - kk * 0.5 + c * kk * 0.55); ctx.lineTo(x + kk, top + c * kk * 0.55); ctx.stroke(); }
-        ctx.strokeStyle = RANK_COLORS[u.rank]; ctx.lineWidth = Math.max(1.2, kk * 0.34);
-      }
+      const ch = this.chevrons(u.rank, kk), d = this.dpr;
+      // one cached picture per rank and size, placed on whole device pixels (sharp, and no per-unit paths)
+      ctx.drawImage(ch.c, Math.round((x - ch.ox) * d) / d, Math.round((top - ch.oy) * d) / d, ch.c.width / d, ch.c.height / d);
     }
     const st = unitStats(g, u);
     const f = u.hp / st.maxHp;
@@ -1153,6 +1151,31 @@ export class Renderer {
       for (let q = u.pi; q < u.path.length; q += 2) ctx.lineTo(sx(u.path[q]), sy(u.path[q + 1]));
       ctx.stroke();
     }
+  }
+
+  /** Rank chevrons for one rank at one size, drawn at device resolution; (ox, oy) is where (x, top) falls in it. */
+  private chev = new Map<number, { c: HTMLCanvasElement; ox: number; oy: number }>();
+  private chevDpr = 0;
+  private chevrons(rank: number, kk0: number) {
+    if (this.chevDpr !== this.dpr) { this.chev.clear(); this.chevDpr = this.dpr; }
+    const q = Math.round(kk0 * 20), key = q * 4 + rank;
+    let e = this.chev.get(key);
+    if (e) return e;
+    if (this.chev.size > 96) this.chev.clear(); // zooming walks through sizes; keep the set small
+    const kk = q / 20, d = this.dpr, lw = Math.max(2.4, kk * 0.7), pad = lw / 2 + 1;
+    const ox = kk + pad, oy = kk * 0.5 + pad;
+    const c = document.createElement('canvas');
+    c.width = Math.ceil((2 * kk + 2 * pad) * d); c.height = Math.ceil((kk * 0.5 + (rank - 1) * kk * 0.55 + 2 * pad) * d);
+    const x = c.getContext('2d')!;
+    x.setTransform(d, 0, 0, d, 0, 0); x.lineCap = 'butt'; x.lineJoin = 'miter';
+    x.strokeStyle = '#1a1a1a'; x.lineWidth = lw;
+    for (let pass = 0; pass < 2; pass++) {
+      for (let k = 0; k < rank; k++) { x.beginPath(); x.moveTo(ox - kk, oy + k * kk * 0.55); x.lineTo(ox, oy - kk * 0.5 + k * kk * 0.55); x.lineTo(ox + kk, oy + k * kk * 0.55); x.stroke(); }
+      x.strokeStyle = RANK_COLORS[rank]; x.lineWidth = Math.max(1.2, kk * 0.34);
+    }
+    e = { c, ox, oy };
+    this.chev.set(key, e);
+    return e;
   }
 
   // ------------------------------------------------------------------ minimap
