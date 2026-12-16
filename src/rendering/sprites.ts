@@ -50,9 +50,10 @@ export function unitGeom(type: string): UnitGeom {
  *  base    0 idle · 1 idle, breathing in · 2-9 walk (eight frames, one full stride)
  *  attack  0 guard · 1 wind-up · 2 strike · 3 follow-through · 4 recover
  *  death   0 hit · 1 knees go · 2 falling · 3 hits the ground · 4 lying
+ *  idle    0 weight on one leg, weapon lowered · 1 leaning on the weapon (riders: the horse grazes · the rider slouches)
  *  w:*     villager work cycles, each with its own length and rhythm (WORK)
  */
-export const STRIP_FRAMES: Record<string, number> = { base: 10, attack: 5, death: 5, 'w:chop': 6, 'w:mine': 6, 'w:hoe': 6, 'w:build': 4, 'w:pick': 6 };
+export const STRIP_FRAMES: Record<string, number> = { base: 10, attack: 5, death: 5, idle: 2, 'w:chop': 6, 'w:mine': 6, 'w:hoe': 6, 'w:build': 4, 'w:pick': 6 };
 export const STRIPS = Object.keys(STRIP_FRAMES);
 export const WALK0 = 2, WALKN = 8;
 /** Work cycles: the tool in hand and how long each frame is held (seconds). */
@@ -77,12 +78,33 @@ export function windupTime(type: string): number {
   return w === 'bow' || w === 'longbow' ? 0.55 : w === 'crossbow' ? 0.42 : UNITS[type]?.cls === 'siege' ? 0.6 : 0.3;
 }
 
+type Helm = 'none' | 'hat' | 'cap' | 'kettle' | 'nasal' | 'great' | 'horned' | 'hood' | 'coif' | 'spangen' | 'bascinet';
+/**
+ * How a civilization's soldiers differ from another's, keyed by the owner's civ. The unit type
+ * (weapon, armour, silhouette) and the faction colour stay dominant; these are the second read:
+ * shield shape and emblem, helmet style, hair and beard, and the trim on shield rims and collars.
+ */
+interface CivLook {
+  /** replaces kite and heater shields (round shields stay round) */
+  shield?: 'kite' | 'round' | 'heater';
+  emblem: 'cross' | 'lily' | 'eagle' | 'quarters';
+  trim: string; hair: string; beard: 0 | 1 | 2;
+  helm?: Partial<Record<Helm, Helm>>;
+}
+const CIV_LOOKS: Record<string, CivLook> = {
+  english: { emblem: 'cross', trim: '#f1ece0', hair: '#6b4a2c', beard: 0 },
+  french: { shield: 'heater', emblem: 'lily', trim: '#e6c35a', hair: '#2e2118', beard: 0, helm: { nasal: 'bascinet', kettle: 'bascinet', coif: 'bascinet' } },
+  hre: { emblem: 'eagle', trim: '#1f1b17', hair: '#86653a', beard: 1, helm: { nasal: 'kettle', cap: 'kettle' } },
+  vikings: { shield: 'round', emblem: 'quarters', trim: '#8a6a44', hair: '#d8b25a', beard: 2, helm: { nasal: 'spangen', kettle: 'spangen', cap: 'spangen', coif: 'spangen' } },
+};
+const civLook = (civ: string): CivLook => CIV_LOOKS[civ] ?? CIV_LOOKS.english;
+
 interface Look {
   mount?: 'light' | 'war' | 'royal' | 'scout'; robe?: boolean; big?: boolean;
   weapon: 'sword' | 'long' | 'spear' | 'pike' | 'bow' | 'longbow' | 'crossbow' | 'axe' | 'greataxe' | 'staff' | 'lance' | 'none';
   shield?: 'kite' | 'round' | 'heater';
   armor: 'cloth' | 'leather' | 'mail' | 'plate';
-  helm: 'none' | 'hat' | 'cap' | 'kettle' | 'nasal' | 'great' | 'horned' | 'hood' | 'coif';
+  helm: Helm;
   quiver?: boolean; fur?: boolean;
 }
 const LOOKS: Record<string, Look> = {
@@ -205,6 +227,67 @@ function attack(P: ManPose, f: number, wk: string, L: Look) {
   }
 }
 
+/** Standing easy: the weight on one hip, or leaning on the weapon. */
+function idle(P: ManPose, f: number, wk: string, L: Look) {
+  P.breath = 0.3;
+  if (!P.seat) {
+    if (f === 0) { P.la = 0.2; P.lk = 0.42; P.ra = -0.04; P.rk = 0.04; P.bend = -0.04; }
+    else { P.la = -0.12; P.lk = 0.1; P.ra = 0.14; P.rk = 0.12; P.bend = 0.08; }
+  }
+  if (f === 0) { // the weapon hand drops and the weapon tips forward a little
+    P.hy += 1.4; P.hx += 0.4;
+    if (wk !== 'bow' && wk !== 'longbow' && wk !== 'none' && wk !== 'basket') P.wa += 0.22;
+    if (P.two === 0 && !P.offFront) { P.oy += 1; P.ox += 0.6; }
+    return;
+  }
+  switch (wk) {
+    case 'spear': case 'pike': case 'staff': case 'huntspear': // butt on the ground, both hands up the shaft
+      P.hx = 4.6; P.hy = 7.4; P.wa = -1.57; P.slide = wk === 'pike' ? 0.55 : wk === 'huntspear' ? 0.92 : 0.78; P.ox = 4.2; P.oy = 9.4; P.offFront = true; break;
+    case 'lance': P.hx = 4.6; P.hy = 6.4; P.wa = -1.15; break;
+    case 'sword': case 'long': case 'axe': case 'greataxe': case 'hatchet': case 'pick': case 'hammer': case 'hoe': // point down in front, hands on the pommel
+      P.hx = 5.4; P.hy = 7.4; P.wa = 1.5; P.two = 0; P.ox = 5; P.oy = 7.2; P.offFront = true; break;
+    case 'bow': case 'longbow': P.hx = 5.6; P.hy = 9.4; P.wa = 0; break; // the bow hangs at his side
+    case 'crossbow': P.hx = 4.4; P.hy = 8.6; P.wa = 1.1; P.two = 0; break; // held muzzle down
+    default: P.hx = 2.6; P.hy = 9.6; P.ox = -2.4; P.oy = 9.6; // hands clasped in front
+  }
+  if (L.shield) { P.ox = -3.9; P.oy = 7.6; P.offFront = false; } // the shield stays on its arm
+}
+
+/** Carrying a load home ('c:wood' …): the arms hold it instead of swinging; it bobs with the stride. */
+function haul(P: ManPose, wk: string, f: number) {
+  const bob = f >= 0 ? Math.abs(Math.sin((f / WALKN) * TAU)) * 0.5 : 0;
+  P.two = 0;
+  if (wk === 'c:wood') { P.hx = 3.6; P.hy = -1 - bob; P.ox = -3.4; P.oy = -0.6 - bob; P.offFront = false; } // logs on the shoulders, steadied front and back
+  else if (wk === 'c:gold') { P.hx = -0.6; P.hy = 0.6 - bob; P.ox = -3.6; P.oy = 7.6; } // a sack over the shoulder, held by its neck
+  else { P.hx = 5.4; P.hy = 7.4 - bob; P.ox = 4.6; P.oy = 7.8 - bob; P.offFront = true; } // a block of stone or a basket of food in both arms
+}
+
+/** The load itself, in the torso's frame (shoulder line at shY); back loads go behind the body, the rest in front. */
+function load(x: Ctx, wk: string, shY: number, P: ManPose, back: boolean) {
+  if (wk === 'c:gold') {
+    if (!back) return;
+    ell(x, -5, shY + 1.2, 4, 3.7, '#9a7d52'); ell(x, -5.6, shY + 0.2, 2.4, 1.5, '#b39467'); x.fillStyle = 'rgba(0,0,0,0.18)'; x.fillRect(-6.4, shY + 2.6, 4.4, 1);
+    circ(x, -3.8, shY - 2, 1.2, '#f2c531'); circ(x, -5.8, shY - 1.6, 1.1, '#f6d24a'); circ(x, -4.8, shY - 2.6, 0.55, '#fff2a8');
+    line(x, -2.4, shY - 1, P.hx, P.hy + shY, '#6e5638', 0.9);
+    return;
+  }
+  if (wk === 'c:wood') { // three logs across the shoulders behind his head, cut ends showing
+    if (!back) return;
+    for (let i = 0; i < 3; i++) {
+      const yy = shY - 0.2 - i * 1.6, x0 = -8.4 + i * 0.7, x1 = 7.6 - i * 0.5;
+      line(x, x0, yy + 0.6, x1, yy - 0.6, i % 2 ? '#8a6238' : '#74502c', 2);
+      circ(x, x1, yy - 0.6, 1.1, '#d9b47c'); circ(x, x1, yy - 0.6, 0.45, '#b48a56');
+    }
+    return;
+  }
+  if (back) return;
+  const cx = (P.hx + P.ox) / 2 + 0.6, cy = shY + (P.hy + P.oy) / 2 - 0.4;
+  x.save(); x.translate(cx, cy); x.scale(1.35, 1.35);
+  if (wk === 'c:stone') { poly(x, [-3.4, 2.4, -3, -2, 0.4, -3, 3.4, -1.4, 3.2, 2.6], '#9a9b9f'); poly(x, [-3, -2, 0.4, -3, 3.4, -1.4, 0, -0.6], '#c3c4c7'); line(x, 0, -0.6, 0.4, 2.4, 'rgba(0,0,0,0.25)', 0.5); }
+  else { rrect(x, -3.4, -1.4, 6.8, 4.4, 1.6, '#b08a57'); line(x, -3, 0.4, 3, 0.4, '#8a6238', 0.6); circ(x, -1.6, -1.4, 1.2, '#c8372d'); circ(x, 0.6, -1.8, 1.2, '#d9a441'); circ(x, 2, -1.2, 1.1, '#7fa84a'); }
+  x.restore();
+}
+
 /** Villager work frames (WORK). */
 function work(P: ManPose, strip: string, f: number) {
   const S6 = (rows: number[][]) => { const v = rows[f]; P.hx = v[0]; P.hy = v[1]; P.wa = v[2]; P.bend = v[3]; if (v.length > 4) P.wl = v[4]; };
@@ -250,6 +333,8 @@ function poseFor(L: Look, wk: string, strip: string, f: number, mounted: boolean
   carry(P, wk, L);
   if (strip === 'base') { if (f >= WALK0) { if (!mounted) walk(P, f - WALK0, wk); else P.sway = 1.6; } else P.breath = f === 1 ? 0.6 : 0; }
   else if (strip === 'attack') attack(P, f, wk, L);
+  else if (strip === 'idle') idle(P, f, wk, L);
+  if (wk.startsWith('c:')) haul(P, wk, strip === 'base' && f >= WALK0 ? f - WALK0 : -1);
   else if (strip === 'death') { if (!mounted || f >= 3) { P.seat = false; death(P, f); } else { P.bend = [-0.35, 0.4, 0.1][f]; P.hx = 6; P.hy = -1; P.wa = -2; P.ox = -5; P.oy = 1; } }
   else work(P, strip, f);
   return P;
@@ -333,10 +418,10 @@ function weapon(x: Ctx, kind: string, hx: number, hy: number, a: number, metal: 
 }
 
 /** Horse pose: gait phase (radians, or -1 standing), pitch, legs folded (0-1) and lying on its side. */
-interface HorsePose { t: number; pitch: number; fold: number; lie: boolean; breath: number }
+interface HorsePose { t: number; pitch: number; fold: number; lie: boolean; breath: number; graze?: boolean }
 
 /** Returns the saddle point so the rider rides with the horse. */
-function drawHorse(x: Ctx, kind: string, color: string, rank: number, rc: string, H: HorsePose): [number, number] {
+function drawHorse(x: Ctx, kind: string, color: string, rank: number, rc: string, H: HorsePose, C: CivLook): [number, number] {
   const hc = kind === 'scout' ? '#9a7850' : kind === 'royal' ? '#ece6d8' : kind === 'war' ? '#3f3632' : '#6f4e35';
   const dk = shade(hc, -0.34), lt = shade(hc, 0.16), mane = kind === 'royal' ? '#cfc6b2' : shade(hc, -0.5);
   const UL = 5.4, LL = 5.8;
@@ -377,7 +462,7 @@ function drawHorse(x: Ctx, kind: string, color: string, rank: number, rc: string
   ell(x, 0.5, 2.8, 10, 2.5, dk); // belly in shade
   ell(x, -6.6, -3.4, 3.6, 1.6, lt); ell(x, 2, -3.8, 6, 1.2, lt);
   // neck, head and ears
-  x.save(); x.translate(7, -2); x.rotate(nb * 0.06 + (H.lie ? 0.95 : 0)); x.translate(-7, 2);
+  x.save(); x.translate(7, -2); x.rotate(nb * 0.06 + (H.lie ? 0.95 : H.graze ? 0.62 : 0)); x.translate(-7, 2);
   poly(x, [5.5, -4.6, 10.4, -13.4, 14.4, -12.2, 13.4, -3.6, 9, 1.4], hc);
   poly(x, [9.6, -2.2, 13.4, -3.6, 14, -8, 12, -5], dk);
   poly(x, [10.2, -13.8, 14.6, -13.2, 18.6, -9.6, 18.4, -7.2, 15.6, -6.4, 12.2, -8.6], hc);
@@ -397,7 +482,9 @@ function drawHorse(x: Ctx, kind: string, color: string, rank: number, rc: string
     const sw = H.t >= 0 ? Math.sin(H.t) * 0.8 : 0;
     x.fillStyle = color; x.beginPath(); x.moveTo(-10.8, -4); x.lineTo(8, -4); x.lineTo(9 + sw, 5.4); x.lineTo(4.4 + sw, 7.2); x.lineTo(-0.8 + sw, 5.4); x.lineTo(-6 + sw, 7.2); x.lineTo(-11.8 + sw, 5.4); x.closePath(); x.fill();
     x.fillStyle = shade(color, -0.3); x.beginPath(); x.moveTo(-11.5, 2); x.lineTo(8.8, 2); x.lineTo(9 + sw, 5.4); x.lineTo(4.4 + sw, 7.2); x.lineTo(-0.8 + sw, 5.4); x.lineTo(-6 + sw, 7.2); x.lineTo(-11.8 + sw, 5.4); x.closePath(); x.fill();
-    x.fillStyle = 'rgba(255,255,255,0.75)'; x.fillRect(-4.6, -1.6, 1.3, 4.6); x.fillRect(-6.4, -0.1, 4.9, 1.3);
+    // the civilization's device on the flank
+    if (C.emblem === 'lily' || C.emblem === 'eagle') { x.save(); x.translate(-4, 0.8); x.scale(0.62, 0.62); emblem(x, C.emblem, 4, 6); x.restore(); }
+    else { x.fillStyle = C.emblem === 'cross' ? 'rgba(255,255,255,0.75)' : C.trim; x.fillRect(-4.6, -1.6, 1.3, 4.6); x.fillRect(-6.4, -0.1, 4.9, 1.3); }
     if (kind === 'royal') { x.fillStyle = '#f3e7b8'; x.fillRect(-10.8, -4, 18.8, 1.2); }
     if (rank >= 2) { x.fillStyle = rc; x.fillRect(-10.8, -4, 18.8, 1.3); }
     if (rank >= 3) { x.fillStyle = rc; x.fillRect(-11.6, 4.6, 20.4, 0.9); }
@@ -412,8 +499,9 @@ function drawHorse(x: Ctx, kind: string, color: string, rank: number, rc: string
   return [-0.5 * Math.cos(p) + 5 * Math.sin(p), by - 0.5 * Math.sin(p) - 5 * Math.cos(p)];
 }
 
-function drawMan(x: Ctx, type: string, color: string, rank: number, P: ManPose, tool: string) {
-  const L = LOOKS[type] ?? LOOKS.militia;
+function drawMan(x: Ctx, type: string, color: string, rank: number, P: ManPose, tool: string, civ = '') {
+  const C = civLook(civ), L0 = LOOKS[type] ?? LOOKS.militia;
+  const L: Look = { ...L0, helm: C.helm?.[L0.helm] ?? L0.helm, shield: L0.shield && L0.shield !== 'round' && C.shield ? C.shield : L0.shield };
   const rc = rank > 0 ? RANK_COLORS[rank] : '';
   const metal = rank > 0 ? shade(rc, 0.12) : '#cfd4da';
   const dark = shade(color, -0.36);
@@ -455,8 +543,10 @@ function drawMan(x: Ctx, type: string, color: string, rank: number, P: ManPose, 
   // cape for silver and gold veterans
   if (rank >= 2 && !L.robe) {
     x.fillStyle = rank === 3 ? shade(color, -0.12) : dark; x.beginPath(); x.moveTo(-4.4, shY + 0.8); x.quadraticCurveTo(-8 - P.sway, -3, -6.2 - P.sway * 1.6, 2.4); x.lineTo(-1.6, 1); x.closePath(); x.fill();
-    if (rank === 3) line(x, -6.2 - P.sway * 1.6, 2.4, -1.6, 1, rc, 0.8);
+    line(x, -6.2 - P.sway * 1.6, 2.4, -1.6, 1, rc, rank === 3 ? 1 : 0.8); // hem in the rank metal
+    line(x, -4.4, shY + 0.8, -6.2 - P.sway * 1.6, 2.4, shade(rc, -0.1), 0.6);
   }
+  if (wk.startsWith('c:')) load(x, wk, shY, P, true);
   if (L.quiver) { line(x, -3.6, shY + 1, -5.4, -1.2, '#5a3f24', 2.4); line(x, -3.6, shY - 0.4, -2.8, shY - 2.6, '#e9e2cf', 0.7); line(x, -4.4, shY, -4.6, shY - 2.4, '#e9e2cf', 0.7); }
   x.restore();
   if (!P.seat) drawLeg(far, shade(legc, -0.28), false);
@@ -490,6 +580,7 @@ function drawMan(x: Ctx, type: string, color: string, rank: number, P: ManPose, 
     }
     if (type === 'villager') { x.fillStyle = '#b89a6a'; x.fillRect(-2.3, top + 3.2, 4.6, -top - 3.4); }
     if (L.fur) { x.fillStyle = '#5a4634'; x.beginPath(); x.ellipse(0, top + 1, 5.8, 2.3, 0, 0, 6.3); x.fill(); }
+    if (rank < 2) { x.fillStyle = C.trim; x.fillRect(-3.2, top + 0.1, 6.4, 0.8); } // the collar in the civilization's trim
     x.fillStyle = '#3a2a1a'; x.fillRect(-4.1, -2.6, 8.2, 1.3); // belt
     x.fillStyle = rank > 0 ? rc : '#c9a24a'; x.fillRect(-0.8, -2.8, 1.6, 1.7); // buckle
     if (rank >= 1) { x.fillStyle = rc; x.fillRect(-4.5, 1.8, 9, 0.8); } // hem in the rank metal
@@ -500,16 +591,26 @@ function drawMan(x: Ctx, type: string, color: string, rank: number, P: ManPose, 
   }
   // shield on the off arm: always the faction colour, rimmed in the rank metal
   if (L.shield && P.two === 0 && !P.noWeapon) {
-    const sx = oH[0] - 0.6, sy = oH[1] + 0.6, rim = rank > 0 ? rc : '#e9e4d8';
+    const sx = oH[0] - 0.6, sy = oH[1] + 0.6, rim = rank > 0 ? rc : C.trim;
     x.save(); x.translate(sx, sy); x.scale(0.9, 0.9);
-    if (L.shield === 'round') { circ(x, 0, 0, 5, rim); circ(x, 0, 0, 3.9, color); circ(x, 0, 0, 1.3, rank > 0 ? rc : '#c9ced4'); x.fillStyle = 'rgba(0,0,0,0.18)'; x.beginPath(); x.arc(0, 0, 3.9, -1.2, 1.6); x.fill(); }
-    else {
+    if (L.shield === 'round') {
+      const big = C.emblem === 'quarters' ? 5.6 : 5; // the broad painted shield of the north
+      circ(x, 0, 0, big, rim); circ(x, 0, 0, big - 1.1, color);
+      if (C.emblem === 'quarters') { x.fillStyle = shade(color, -0.42); x.beginPath(); x.moveTo(0, 0); x.arc(0, 0, big - 1.1, -1.57, 0); x.closePath(); x.moveTo(0, 0); x.arc(0, 0, big - 1.1, 1.57, 3.14); x.closePath(); x.fill(); }
+      circ(x, 0, 0, 1.4, rank > 0 ? rc : '#c9ced4');
+      x.fillStyle = 'rgba(0,0,0,0.18)'; x.beginPath(); x.arc(0, 0, big - 1.1, -1.2, 1.6); x.fill();
+    } else {
       const w = L.shield === 'heater' ? 5 : 4.4, h = L.shield === 'kite' ? 8 : 6.4;
-      poly(x, [-w, -5, w, -5, w, 1.2, 0, h, -w, 1.2], rim);
-      poly(x, [-w + 1.1, -3.9, w - 1.1, -3.9, w - 1.1, 0.8, 0, h - 1.7, -w + 1.1, 0.8], color);
-      x.fillStyle = 'rgba(255,255,255,0.85)'; x.fillRect(-0.55, -3.4, 1.1, h + 0.6); x.fillRect(-w + 1.6, -1.6, w * 2 - 3.2, 1.1);
+      if (C.shield === 'heater') { // a rounded heater with curved sides
+        x.fillStyle = rim; x.beginPath(); x.moveTo(-w, -5); x.lineTo(w, -5); x.lineTo(w, 0); x.quadraticCurveTo(w, h - 2, 0, h); x.quadraticCurveTo(-w, h - 2, -w, 0); x.closePath(); x.fill();
+        x.fillStyle = color; x.beginPath(); x.moveTo(-w + 1.1, -3.9); x.lineTo(w - 1.1, -3.9); x.lineTo(w - 1.1, 0); x.quadraticCurveTo(w - 1.1, h - 3, 0, h - 1.5); x.quadraticCurveTo(-w + 1.1, h - 3, -w + 1.1, 0); x.closePath(); x.fill();
+      } else {
+        poly(x, [-w, -5, w, -5, w, 1.2, 0, h, -w, 1.2], rim);
+        poly(x, [-w + 1.1, -3.9, w - 1.1, -3.9, w - 1.1, 0.8, 0, h - 1.7, -w + 1.1, 0.8], color);
+      }
+      emblem(x, C.emblem, w, h);
       x.fillStyle = 'rgba(0,0,0,0.18)'; x.beginPath(); x.moveTo(0, -3.9); x.lineTo(w - 1.1, -3.9); x.lineTo(w - 1.1, 0.8); x.lineTo(0, h - 1.7); x.fill();
-      if (rank > 0) circ(x, 0, -1.1, 1.1, rc);
+      if (rank > 0) circ(x, 0, C.emblem === 'cross' ? -1.1 : -2.8, 1.1, rc);
     }
     x.restore();
   }
@@ -517,7 +618,7 @@ function drawMan(x: Ctx, type: string, color: string, rank: number, P: ManPose, 
   const hcx = 0.5, hcy = shY - 3.9;
   x.fillStyle = shade(SKIN, -0.18); x.fillRect(hcx - 1.2, hcy + 2, 2.4, 2.2); // neck
   x.save(); x.translate(hcx, hcy); x.scale(HEAD_R / 3.7, HEAD_R / 3.7);
-  helm(x, L, color, rank, rc, type);
+  helm(x, L, color, rank, rc, type, C);
   x.restore();
   // pauldrons mark every veteran
   if (rank > 0 && !L.robe) { circ(x, -4.3, shY + 1.4, 2.3, rc); circ(x, 4.3, shY + 1.4, 2.3, rc); circ(x, -4.7, shY + 0.8, 0.8, shade(rc, 0.55)); }
@@ -525,7 +626,8 @@ function drawMan(x: Ctx, type: string, color: string, rank: number, P: ManPose, 
   const armc = L.robe ? '#6f5237' : ac || shade(color, 0.08);
   if (P.noWeapon) { arm(sN, wH, armc, 2.5); }
   else {
-    if (wk !== 'none' && wk !== 'basket') weapon(x, wk, wH[0], wH[1], wa, metal, { ...P, ox: oH[0], oy: oH[1] });
+    if (wk.startsWith('c:')) load(x, wk, shY, { ...P, hx: P.hx, hy: P.hy, ox: P.ox, oy: P.oy }, false);
+    else if (wk !== 'none' && wk !== 'basket') weapon(x, wk, wH[0], wH[1], wa, metal, { ...P, ox: oH[0], oy: oH[1] });
     if (P.two > 0) arm(sF, oH, offCol, 2.3);
     arm(sN, wH, armc, 2.5);
     line(x, sN[0] - 0.3, sN[1] - 0.4, (sN[0] + wH[0]) / 2, (sN[1] + wH[1]) / 2 - 0.6, 'rgba(255,255,255,0.18)', 0.6);
@@ -544,7 +646,9 @@ function drawMan(x: Ctx, type: string, color: string, rank: number, P: ManPose, 
 }
 
 /** Head and helmet, centred on the origin at the old head size (radius 3.7). */
-function helm(x: Ctx, L: Look, color: string, rank: number, rc: string, type: string) {
+function helm(x: Ctx, L: Look, color: string, rank: number, rc: string, type: string, C: CivLook) {
+  const open = L.helm !== 'great' && L.helm !== 'hood' && L.helm !== 'coif' && L.helm !== 'bascinet';
+  if (open && C.beard === 2) { x.fillStyle = C.hair; x.beginPath(); x.ellipse(-2.6, 2, 1.9, 3.4, 0.25, 0, 6.3); x.fill(); } // long hair down the back
   circ(x, 0, 0, 3.7, SKIN);
   x.fillStyle = 'rgba(120,70,40,0.22)'; x.beginPath(); x.arc(0, 0, 3.7, -0.3, 1.9); x.lineTo(0.6, 0.6); x.fill(); // jaw in shade
   if (L.helm !== 'great') { circ(x, 1.7, -0.2, 0.6, '#2a1d14'); if (L.helm !== 'coif') line(x, 0.8, 1.9, 2.4, 1.8, 'rgba(90,50,30,0.7)', 0.5); }
@@ -558,31 +662,62 @@ function helm(x: Ctx, L: Look, color: string, rank: number, rc: string, type: st
     case 'kettle': x.fillStyle = helmCol; x.beginPath(); x.arc(0, -1.2, 3.7, 3.14, 6.28); x.fill(); x.beginPath(); x.ellipse(0, -1.2, 5.9, 1.5, 0, 0, 6.3); x.fill(); x.fillStyle = 'rgba(255,255,255,0.3)'; x.fillRect(-2.4, -4.2, 1.3, 2); break;
     case 'nasal': x.fillStyle = helmCol; x.beginPath(); x.arc(0, -0.6, 4.1, 3.0, 6.42); x.fill(); x.fillRect(1.5, -1.2, 1.1, 3.8); x.fillStyle = 'rgba(255,255,255,0.3)'; x.fillRect(-2.6, -3.9, 1.3, 2.2); break;
     case 'great': rrect(x, -4.2, -4.7, 8.4, 8.7, 2.1, helmCol); x.fillStyle = '#1e2227'; x.fillRect(-0.4, -1.8, 4.3, 1.2); x.fillStyle = 'rgba(255,255,255,0.32)'; x.fillRect(-3.1, -3.6, 1.4, 5.6); x.fillStyle = 'rgba(0,0,0,0.25)'; x.fillRect(1.2, -0.2, 0.8, 3.6); break;
+    case 'spangen': // a ribbed dome with spectacle guards round the eyes
+      x.fillStyle = helmCol; x.beginPath(); x.arc(0, -0.5, 4, 3.0, 6.42); x.fill();
+      x.strokeStyle = helmCol; x.lineWidth = 0.9; x.beginPath(); x.arc(1.7, -0.1, 1.1, 0, 6.3); x.stroke(); x.fillRect(2.7, -1.2, 0.9, 2.6);
+      line(x, 0, -4.4, 0.6, -0.9, 'rgba(0,0,0,0.25)', 0.6); x.fillStyle = 'rgba(255,255,255,0.3)'; x.fillRect(-2.5, -3.6, 1.2, 2); break;
+    case 'bascinet': // a pointed dome over a mail hood that frames the face
+      x.fillStyle = shade(helmCol, -0.12); x.beginPath(); x.arc(-0.2, 0.2, 4.3, 1.6, 7.2); x.fill(); circ(x, 1.3, 0.4, 2.3, SKIN); circ(x, 1.8, 0, 0.55, '#2a1d14');
+      x.fillStyle = helmCol; x.beginPath(); x.moveTo(-3.9, -1); x.quadraticCurveTo(-3.4, -4.6, 0.6, -6.6); x.quadraticCurveTo(3.4, -4.2, 3.9, -1.2); x.closePath(); x.fill();
+      x.fillStyle = 'rgba(255,255,255,0.3)'; x.fillRect(-2.4, -3.8, 1.1, 2.4); break;
     case 'horned': x.fillStyle = rank > 0 ? rc : '#80868d'; x.beginPath(); x.arc(0, -0.6, 4.1, 3.14, 6.28); x.fill(); x.strokeStyle = '#ece5d2'; x.lineWidth = 1.6; x.beginPath(); x.moveTo(-3.6, -2.2); x.quadraticCurveTo(-7.4, -3.4, -6.2, -7.4); x.stroke(); x.beginPath(); x.moveTo(3.6, -2.2); x.quadraticCurveTo(7.4, -3.4, 6.2, -7.4); x.stroke(); line(x, -1.6, 2.2, 2.6, 3.6, '#8a5a34', 2.2); break;
   }
+  if (open && C.beard === 2) poly(x, [-0.4, 1.4, 3.6, 1.3, 3.2, 3.6, 1.4, 5.6, -0.6, 3.6], C.hair); // a full beard
+  else if (open && C.beard === 1) { poly(x, [0.6, 2.2, 3.4, 1.8, 2.8, 3.8, 1.2, 4], C.hair); }
+  else if (open && L.helm !== 'none' && L.helm !== 'hat') { x.fillStyle = C.hair; x.fillRect(-3.6, 0.2, 1.4, 1.8); } // hair below the helmet's rim
   if (rank > 0 && (L.helm === 'none' || L.helm === 'hood' || L.helm === 'hat')) { x.strokeStyle = rc; x.lineWidth = 1.3; x.beginPath(); x.arc(0, -0.2, 4, 3.5, 5.9); x.stroke(); }
   // plume and crest
   if (rank === 3 || type === 'royalKnight') {
     x.fillStyle = rank === 3 ? '#fff3b0' : color; x.beginPath(); x.moveTo(-1, -4.2); x.quadraticCurveTo(-6, -12.5, 2.8, -10.5); x.quadraticCurveTo(-0.4, -8.6, 1.1, -4.2); x.closePath(); x.fill();
     if (rank === 3) circ(x, -0.6, -9, 1.3, color);
-  } else if (rank === 2 && !['hood', 'none', 'hat'].includes(L.helm)) line(x, 0, -4.4, 0, -7.8, color, 1.8);
+  } else if (rank === 2 && !['hood', 'none', 'hat'].includes(L.helm)) {
+    // a white horsehair crest sweeping back: silver reads apart from plain steel at a glance
+    x.fillStyle = '#f4f6f8'; x.beginPath(); x.moveTo(1.2, -4.3); x.quadraticCurveTo(0.4, -9.2, -4.6, -8.4); x.quadraticCurveTo(-1.6, -7.2, -1.4, -4.1); x.closePath(); x.fill();
+    line(x, 1, -4.6, -3.6, -8.2, '#b9c0c9', 0.5);
+  }
+}
+
+/** The device on a kite or heater shield (w, h: the shield's half width and point). */
+function emblem(x: Ctx, kind: CivLook['emblem'], w: number, h: number) {
+  if (kind === 'lily') { // a gold lily: three petals on a band
+    const c = '#f2d36b';
+    x.fillStyle = c; x.beginPath(); x.ellipse(0, -1.2, 0.9, 2.2, 0, 0, 6.3); x.fill();
+    x.beginPath(); x.ellipse(-1.9, -0.6, 0.7, 1.6, -0.7, 0, 6.3); x.fill(); x.beginPath(); x.ellipse(1.9, -0.6, 0.7, 1.6, 0.7, 0, 6.3); x.fill();
+    x.fillRect(-2.2, 0.6, 4.4, 0.8); x.beginPath(); x.ellipse(0, 2.2, 0.7, 1.1, 0, 0, 6.3); x.fill();
+  } else if (kind === 'eagle') { // a black eagle, wings spread
+    poly(x, [0, -3.2, 0.9, -1.6, 3.6, -2.6, 2.6, 0.4, 0.9, 0.6, 1.4, 3, 0, 2.2, -1.4, 3, -0.9, 0.6, -2.6, 0.4, -3.6, -2.6, -0.9, -1.6], '#1f1b17');
+    circ(x, 0, -2.6, 0.75, '#1f1b17');
+  } else { // a white cross
+    x.fillStyle = 'rgba(255,255,255,0.85)'; x.fillRect(-0.55, -3.4, 1.1, h + 0.6); x.fillRect(-w + 1.6, -1.6, w * 2 - 3.2, 1.1);
+  }
 }
 
 /** A rider and his horse. */
-function drawRider(x: Ctx, type: string, color: string, rank: number, strip: string, f: number, tool: string) {
+function drawRider(x: Ctx, type: string, color: string, rank: number, strip: string, f: number, tool: string, civ: string) {
   const L = LOOKS[type];
   const rc = rank > 0 ? RANK_COLORS[rank] : '';
   const H: HorsePose = { t: -1, pitch: 0, fold: 0, lie: false, breath: 0 };
   if (strip === 'base') { if (f >= WALK0) { H.t = ((f - WALK0) / WALKN) * TAU; H.pitch = Math.sin(H.t + 0.6) * 0.05; } else H.breath = f === 1 ? 1 : 0; }
   else if (strip === 'attack') H.pitch = [0, -0.05, 0.04, 0.03, 0][f];
+  else if (strip === 'idle') { H.graze = f === 0; H.breath = 0.5; }
   else if (strip === 'death') { H.pitch = [-0.14, 0.16, 0.05, 0, 0][f]; H.fold = [0, 0.55, 1, 0, 0][f]; H.lie = f >= 3; }
   const P = poseFor(L, weaponOf(L, tool), strip, f, true);
-  const [sx, sy] = drawHorse(x, L.mount!, color, rank, rc, H);
+  const [sx, sy] = drawHorse(x, L.mount!, color, rank, rc, H, civLook(civ));
   x.save();
   if (strip === 'death' && f >= 3) { x.translate(4, 5); } // thrown clear, lying in front of the horse
   else if (strip === 'death' && f === 2) { x.translate(sx - 3, sy + 6); P.seat = false; P.noWeapon = true; P.rot = -1.0; P.drop = 2; P.ra = 0.5; P.rk = 0.9; P.la = 0.3; P.lk = 0.6; }
   else { x.translate(sx, sy); if (strip === 'death' && f === 1) x.rotate(0.22); }
-  drawMan(x, type, color, rank, P, tool);
+  drawMan(x, type, color, rank, P, tool, civ);
   x.restore();
 }
 
@@ -664,28 +799,79 @@ function drawAnimal(x: Ctx, type: string, strip: string, f: number) {
   x.restore();
 }
 
-function drawUnitFrame(x: Ctx, type: string, color: string, rank: number, strip: string, f: number, tool: string) {
+function drawUnitFrame(x: Ctx, type: string, color: string, rank: number, strip: string, f: number, tool: string, civ = '') {
   const cls = UNITS[type]?.cls;
   if (cls === 'animal') drawAnimal(x, type, strip, f);
   else if (cls === 'siege') drawSiege(x, type, color, rank, strip, f);
-  else if (LOOKS[type]?.mount) drawRider(x, type, color, rank, strip, f, tool);
-  else { const L = LOOKS[type] ?? LOOKS.militia; drawMan(x, type, color, rank, poseFor(L, weaponOf(L, tool), strip, f, false), tool); }
+  else if (LOOKS[type]?.mount) drawRider(x, type, color, rank, strip, f, tool, civ);
+  else { const L = LOOKS[type] ?? LOOKS.militia; drawMan(x, type, color, rank, poseFor(L, weaponOf(L, tool), strip, f, false), tool, civ); }
 }
 
 /**
  * One strip of a unit's frames, facing right (mirror it for left). Built on first use.
  * strip: 'base' | 'attack' | 'death' | a work strip ('w:chop' …). tool: what a villager holds.
  */
-export function unitStrip(type: string, color: string, rank: number, strip: string, tool = '', glow = true): HTMLCanvasElement {
-  const key = `us|${type}|${color}|${rank}|${strip}|${tool}|${glow && rank === 3}`;
-  let c = cache.get(key);
+export function unitStrip(type: string, color: string, rank: number, strip: string, tool = '', glow = true, civ = ''): HTMLCanvasElement {
+  const key = `us|${type}|${color}|${rank}|${strip}|${tool}|${glow && rank === 3}|${civ}`;
+  const c = stripGet(key);
   if (c) return c;
-  c = buildStrip(type, color, rank, strip, tool, glow);
-  cache.set(key, c);
-  stripBytes += c.width * c.height * 4;
+  const t0 = performance.now(), b = buildStrip(type, color, rank, strip, tool, glow, civ);
+  buildMs += performance.now() - t0; buildMax = Math.max(buildMax, buildMs);
+  return stripPut(key, b);
+}
+
+// ---- strip memory
+//
+// Every (type, colour, rank, strip, tool, civ) is a canvas of its own, and a long game with
+// four players meets hundreds of them. Strips remember when they were last drawn (game time);
+// once a second (unitStripTick) those not drawn for STRIP_IDLE seconds are dropped, but only while
+// the total is over STRIP_BUDGET, so a small game keeps everything and nothing on screen is
+// ever dropped. Over STRIP_HARD the idle time shrinks to STRIP_IDLE_HARD. A dropped strip is
+// simply rebuilt if its unit comes back into view.
+interface StripEntry { c: HTMLCanvasElement; used: number; bytes: number }
+const strips = new Map<string, StripEntry>();
+/** The key each strip canvas is stored under (its mirror lives at key + '|M'). */
+const stripKey = new WeakMap<HTMLCanvasElement, string>();
+export const STRIP_BUDGET = 32 << 20, STRIP_HARD = 160 << 20, STRIP_IDLE = 60, STRIP_IDLE_HARD = 8;
+let stripBytes = 0, stripClock = 0, lastSweep = 0, stripBuilt = 0, stripDropped = 0;
+function stripGet(key: string): HTMLCanvasElement | undefined {
+  const e = strips.get(key);
+  if (!e) return undefined;
+  e.used = stripClock;
+  return e.c;
+}
+function stripPut(key: string, c: HTMLCanvasElement): HTMLCanvasElement {
+  const bytes = c.width * c.height * 4, old = strips.get(key);
+  if (old) stripBytes -= old.bytes;
+  strips.set(key, { c, used: stripClock, bytes });
+  stripKey.set(c, key);
+  stripBytes += bytes; stripBuilt++;
   return c;
 }
-function buildStrip(type: string, color: string, rank: number, strip: string, tool: string, glow: boolean): HTMLCanvasElement {
+/**
+ * Called once per drawn frame with the game time (seconds), so a paused game drops nothing;
+ * drops strips that have gone unused. Returns how many were dropped.
+ */
+export function unitStripTick(now: number): number {
+  buildMs = 0;
+  if (now < stripClock - 1) { for (const e of strips.values()) e.used = now; lastSweep = now; } // a new or loaded game: time starts again
+  stripClock = now;
+  if (now - lastSweep < 1) return 0;
+  lastSweep = now;
+  if (stripBytes <= STRIP_BUDGET) return 0;
+  const idle = stripBytes > STRIP_HARD ? STRIP_IDLE_HARD : STRIP_IDLE;
+  let n = 0;
+  for (const [k, e] of strips) {
+    if (now - e.used <= idle) continue;
+    strips.delete(k); stripBytes -= e.bytes; n++;
+    if (stripBytes <= STRIP_BUDGET * 0.8) break;
+  }
+  stripDropped += n;
+  return n;
+}
+/** Strip memory figures (developer panel and playtests). */
+export function unitStripStats() { const m = buildMax; buildMax = 0; return { bytes: stripBytes, count: strips.size, built: stripBuilt, dropped: stripDropped, worstBuildMs: +m.toFixed(1) }; }
+function buildStrip(type: string, color: string, rank: number, strip: string, tool: string, glow: boolean, civ: string): HTMLCanvasElement {
   let c: HTMLCanvasElement;
   const G = unitGeom(type), n = STRIP_FRAMES[strip] ?? 1;
   const tl = strip.startsWith('w:') ? WORK[strip].tool : tool;
@@ -694,7 +880,7 @@ function buildStrip(type: string, color: string, rank: number, strip: string, to
     x.save();
     x.beginPath(); x.rect(f * G.w, 0, G.w, G.h); x.clip();
     x.translate(f * G.w + G.fx, G.fy);
-    drawUnitFrame(x, type, color, rank, strip, f, tl);
+    drawUnitFrame(x, type, color, rank, strip, f, tl, civ);
     x.restore();
   }
   c = UNITS[type]?.cls === 'animal' ? cv : outline(cv, G, n);
@@ -723,9 +909,9 @@ const shadowFits = new Map<string, boolean>();
  * facings are made together; the plain strip is not kept unless something else asked for it.
  * Null when the shadow does not fit inside the unit's cell (siege engines, animals).
  */
-export function unitStripShadowed(type: string, color: string, rank: number, strip: string, tool: string, glow: boolean, left: boolean): HTMLCanvasElement | null {
-  const key = `uss|${type}|${color}|${rank}|${strip}|${tool}|${glow && rank === 3}`;
-  let c = cache.get(key + (left ? 'L' : 'R'));
+export function unitStripShadowed(type: string, color: string, rank: number, strip: string, tool: string, glow: boolean, left: boolean, civ = ''): HTMLCanvasElement | null {
+  const key = `uss|${type}|${color}|${rank}|${strip}|${tool}|${glow && rank === 3}|${civ}`;
+  let c = stripGet(key + (left ? 'L' : 'R'));
   if (c) return c;
   const G = unitGeom(type), [sx, sy, sw, sh] = unitShadowRect(type);
   let fits = shadowFits.get(type);
@@ -734,7 +920,13 @@ export function unitStripShadowed(type: string, color: string, rank: number, str
     shadowFits.set(type, fits);
   }
   if (!fits) return null;
-  const plain = cache.get(`us|${type}|${color}|${rank}|${strip}|${tool}|${glow && rank === 3}`) ?? buildStrip(type, color, rank, strip, tool, glow);
+  // this frame has spent its building time: stand in with a strip of the same soldier already
+  // at hand (first frame only, see stripStandIn), and build this one in a later frame
+  const fam = `${type}|${color}|${civ}|${left ? 'L' : 'R'}`;
+  stripStandIn = false;
+  if (buildMs > BUILD_MS) { const si = standIns.get(fam); if (si) { stripStandIn = true; return si; } }
+  const t0 = performance.now();
+  const plain = strips.get(`us|${type}|${color}|${rank}|${strip}|${tool}|${glow && rank === 3}|${civ}`)?.c ?? buildStrip(type, color, rank, strip, tool, glow, civ);
   const n = Math.round(plain.width / (G.w * S)), blob = shadowBlob();
   for (const lf of [false, true]) {
     const [cv, x] = canvas(G.w * n, G.h);
@@ -743,27 +935,38 @@ export function unitStripShadowed(type: string, color: string, rank: number, str
     x.setTransform(1, 0, 0, 1, 0, 0);
     if (lf) { const cw = G.w * S; for (let f = 0; f < n; f++) { x.setTransform(-1, 0, 0, 1, (2 * f + 1) * cw, 0); x.drawImage(plain, f * cw, 0, cw, plain.height, f * cw, 0, cw, plain.height); } }
     else x.drawImage(plain, 0, 0);
-    cache.set(key + (lf ? 'L' : 'R'), cv);
-    stripBytes += cv.width * cv.height * 4;
+    stripPut(key + (lf ? 'L' : 'R'), cv);
     if (lf === left) c = cv;
+    const fk = `${type}|${color}|${civ}|${lf ? 'L' : 'R'}`;
+    if (strip === 'base' && !standIns.has(fk)) { const [one, ox] = canvas(G.w, G.h); ox.setTransform(1, 0, 0, 1, 0, 0); ox.drawImage(cv, 0, 0, G.w * S, G.h * S, 0, 0, G.w * S, G.h * S); standIns.set(fk, one); }
   }
+  buildMs += performance.now() - t0; buildMax = Math.max(buildMax, buildMs);
   return c!;
 }
-let stripBytes = 0;
-const mirrors = new WeakMap<HTMLCanvasElement, HTMLCanvasElement>();
+/** Set by unitStripShadowed when it returned a stand-in: draw its frame 0 (standing) this frame. */
+export let stripStandIn = false;
+/**
+ * One standing frame of each soldier (type, colour, civ, facing; about 47 KB each, never
+ * dropped), lent while his own strip waits to be built, so coming back to an army whose strips
+ * were let go spreads the rebuilding over a few frames instead of stalling one.
+ */
+const standIns = new Map<string, HTMLCanvasElement>();
+/** Milliseconds of strip building per frame before the rest wait for later frames (when a stand-in exists). */
+const BUILD_MS = 4;
+let buildMs = 0, buildMax = 0;
 /**
  * The same strip facing left: every frame flipped inside its own cell, so the unit stands at
  * (w - fx, fy). Made on first use; drawing it needs no transform change per unit.
  */
 export function unitStripLeft(c: HTMLCanvasElement, type: string): HTMLCanvasElement {
-  let m = mirrors.get(c);
-  if (m) return m;
+  const key = (stripKey.get(c) ?? '?') + '|M';
+  let m = stripGet(key);
+  if (m && m.width === c.width) return m;
   const G = unitGeom(type), cw = G.w * S, n = Math.round(c.width / cw);
   m = document.createElement('canvas'); m.width = c.width; m.height = c.height;
   const x = m.getContext('2d')!;
   for (let f = 0; f < n; f++) { x.setTransform(-1, 0, 0, 1, (2 * f + 1) * cw, 0); x.drawImage(c, f * cw, 0, cw, c.height, f * cw, 0, cw, c.height); }
-  mirrors.set(c, m);
-  stripBytes += m.width * m.height * 4;
+  if (stripKey.has(c)) stripPut(key, m);
   return m;
 }
 /** Bytes held by unit strips built so far (for the developer panel and the playtest). */
@@ -791,8 +994,8 @@ function outline(src: HTMLCanvasElement, G: UnitGeom, n: number): HTMLCanvasElem
 }
 
 /** A standing, right-facing picture of a unit for the HUD. */
-export function unitPortrait(type: string, color: string, rank: number): HTMLCanvasElement {
-  const key = `up|${type}|${color}|${rank}`;
+export function unitPortrait(type: string, color: string, rank: number, civ = ''): HTMLCanvasElement {
+  const key = `up|${type}|${color}|${rank}|${civ}`;
   let c = cache.get(key);
   if (c) return c;
   const [cv, x] = canvas(40, 40);
@@ -800,7 +1003,7 @@ export function unitPortrait(type: string, color: string, rank: number): HTMLCan
   if (mounted) { x.translate(17, 38.5); x.scale(0.72, 0.72); }
   else if (cls === 'siege' || cls === 'animal') { x.translate(19, 33); x.scale(0.95, 0.95); }
   else { const k = LOOKS[type]?.big ? 0.9 : 1.04; x.translate(18, 38.5); x.scale(k, k); }
-  drawUnitFrame(x, type, color, rank, 'base', 0, '');
+  drawUnitFrame(x, type, color, rank, 'base', 0, '', civ);
   c = cv;
   cache.set(key, c);
   return c;

@@ -13,12 +13,14 @@ import { UNITS, unitRadius } from '../config/units';
 import { BUILDINGS } from '../config/buildings';
 import { RANK_COLORS, RANK_NAMES } from '../config/veterans';
 import { unitStats, buildingMaxHp } from '../entities/stats';
-import { unitStrip, unitGeom, workFrame, windupTime, WALK0, WALKN, buildingSprite, buildingShadow, buildingMeta, constructionSprite, ruinSprite, forgetBuildingAge, nodeSprite, treeSprite, shrubSprite, groundPlant, carrySprite, shadowBlob, shade, btop, shadowPad, TREE_W, TREE_H, TREE_FOOT, unitStripLeft, unitStripShadowed } from './sprites';
+import { unitStrip, unitGeom, workFrame, windupTime, WALK0, WALKN, buildingSprite, buildingShadow, buildingMeta, constructionSprite, ruinSprite, forgetBuildingAge, nodeSprite, treeSprite, shrubSprite, groundPlant, shadowBlob, shade, btop, shadowPad, TREE_W, TREE_H, TREE_FOOT, unitStripLeft, unitStripShadowed, unitStripTick, stripStandIn } from './sprites';
 import { hash2 } from '../core/rng';
 
 export const TILE = 32;
 /** How long the ruin of a fallen building lies on the ground (game seconds). */
 const RUIN_LIFE = 150;
+/** Below this tile size (pixels; zoom 0.75) every veteran wears chevrons, above it only selected or hovered ones. */
+const CHEV_ZOOM = 24;
 /** Which work strip a villager's tool plays, and its moment of impact (the frame the simple setting shows). */
 const WORK_STRIP: Record<string, string> = { hatchet: 'w:chop', pick: 'w:mine', hoe: 'w:hoe', hammer: 'w:build', basket: 'w:pick' };
 const WORK_HIT: Record<string, number> = { 'w:chop': 2, 'w:mine': 2, 'w:hoe': 1, 'w:build': 1, 'w:pick': 1 };
@@ -49,7 +51,7 @@ export interface DrawOpts {
   animate: boolean;
 }
 
-interface Fx { kind: string; x: number; y: number; t: number; rank?: number; utype?: string; color?: string; face?: number; a?: number }
+interface Fx { kind: string; x: number; y: number; t: number; rank?: number; utype?: string; color?: string; face?: number; a?: number; civ?: string }
 interface Particle { x: number; y: number; z: number; vx: number; vy: number; vz: number; life: number; max: number; color: string; size: number; grav: number; puff?: boolean }
 interface Chunk { c: HTMLCanvasElement; used: number; sig: number }
 
@@ -100,6 +102,20 @@ for (let y = 0; y < GS; y++) for (let x = 0; x < GS; x++) {
  * grid. dep is how deep in the wood the tile lies (1 at the edge, 3 well inside): young trees,
  * birches and undergrowth at the margin, big dark crowns that overlap inside.
  */
+/**
+ * What an idle unit is doing at time t: 0 nothing, 1 weight on one hip, 2 a look over his
+ * shoulder, 3 leaning on his weapon. Each unit has his own period and phase, so a line of
+ * soldiers never moves in step.
+ */
+function idleAct(id: number, t: number): number {
+  const per = 7 + hash2(id, 1, 31) * 6, tt = t + id * 3.1, cyc = Math.floor(tt / per), ph = tt - cyc * per;
+  const h = hash2(id, cyc, 37);
+  if (h < 0.3) return 0;
+  if (h < 0.55) return ph < 2.6 ? 1 : 0;
+  if (h < 0.75) return ph < 1.1 ? 2 : 0;
+  return ph < 3.2 ? 3 : 0;
+}
+
 function treeLook(wx: number, wy: number, dep: number) {
   const h1 = hash2(wx, wy, 11), h2 = hash2(wx, wy, 12), h3 = hash2(wx, wy, 13), h4 = hash2(wx, wy, 14);
   const d = Math.max(1, dep);
@@ -148,7 +164,15 @@ export class Renderer {
   private ruins: { type: string; civ: string; age: number; variant: string; x: number; y: number; t: number }[] = [];
   private parts: Particle[] = [];
   /** Arrows in flight last frame, so one that lands can leave a shaft stuck in the ground. */
-  private flying = new Map<Projectile, { gen: number; x: number; y: number; a: number }>();
+  /** Units drawn before a building that stands in front of them; shown through it as a silhouette after everything stands (seeThrough). */
+  private hidden: { img: HTMLCanvasElement; type: string; frame: number; x: number; y: number; left: boolean; color: string; bs: number[] }[] = [];
+  private occImg = new Map<number, HTMLCanvasElement>();
+  private scratch: HTMLCanvasElement | null = null;
+  /** Each unit's health as last drawn and when it last fell, for the flinch (forgotten with the unit). */
+  private hurt = new WeakMap<Unit, { hp: number; t: number }>();
+  private scratchM: HTMLCanvasElement | null = null;
+  private flying = new Map<Projectile, { gen: number; x: number; y: number; a: number; x0: number; y0: number; j: number }>();
+  private flyN = 0;
   private flyGen = 0;
   private frame = 0;
   private lastT = 0;
@@ -217,7 +241,7 @@ export class Renderer {
   addEvent(e: GEvent, now: number, g?: Game) {
     if (e.t === 'fx') {
       const color = e.owner !== undefined && e.owner >= 0 && g ? g.s.players[e.owner]?.color : '#888888';
-      this.fx.push({ kind: e.kind, x: e.x, y: e.y, t: now, rank: e.rank, utype: e.utype, color, face: e.face });
+      this.fx.push({ kind: e.kind, x: e.x, y: e.y, t: now, rank: e.rank, utype: e.utype, color, face: e.face, civ: e.owner !== undefined && e.owner >= 0 && g ? g.s.players[e.owner]?.civ : '' });
       if (this.fx.length > 400) this.fx.splice(0, 100);
       if (e.kind === 'rubble' && e.btype && g && BUILDINGS[e.btype] && !BUILDINGS[e.btype].wall && !BUILDINGS[e.btype].walkable) {
         const c = BUILDINGS[e.btype], pl = g.s.players[e.owner ?? 0], x = Math.round(e.x - c.w / 2), y = Math.round(e.y - c.h / 2);
@@ -225,7 +249,12 @@ export class Renderer {
       }
       if (!this.gfx.particles) return;
       if (e.kind === 'rubble') this.burst(e.x, e.y, 26, ['#8a7f70', '#6b6258', '#b8a888', '#5a4326'], 3.4, 1.4);
-      else if (e.kind === 'impact') this.burst(e.x, e.y, 12, ['#b8a888', '#8a7f70', '#6b6258'], 2.4, 0.8);
+      else if (e.kind === 'impact') {
+        // a stone lands: dust, flying chips of rock and earth, and a scar left on the ground
+        this.burst(e.x, e.y, 12, ['#b8a888', '#8a7f70', '#6b6258'], 2.4, 0.8);
+        this.burst(e.x, e.y, 9, ['#4e4a46', '#6a6660', '#3a2f24', '#7a6a52'], 3.6, 1.0, 1.4);
+        if (this.fx.length < 390) this.fx.push({ kind: 'crater', x: e.x, y: e.y, t: now });
+      }
       else if (e.kind === 'promo') this.burst(e.x, e.y, 14, [RANK_COLORS[e.rank ?? 1], '#fff3b0'], 1.6, 1.3, -0.4);
     } else if (e.t === 'alert') { if (!this.alerts.some((a) => now - a.t < 4 && Math.hypot(a.x - e.x, a.y - e.y) < 12)) this.alerts.push({ x: e.x, y: e.y, t: now }); }
   }
@@ -905,6 +934,7 @@ export class Renderer {
     const ctx = this.ctx, gfx = this.gfx;
     this.frame++;
     const now = o.realTime;
+    unitStripTick(g.s.time); // strips not drawn for a while (game time) are let go
     const dt = Math.min(0.1, Math.max(0, now - this.lastT));
     this.lastT = now;
     if (g.dirty.length) { for (const i of g.dirty) { const key = ((((i / W) | 0) / CH) | 0) * CHN + (((i % W) / CH) | 0); this.farDirty.add(key); } g.dirty.length = 0; }
@@ -979,6 +1009,19 @@ export class Renderer {
       ctx.beginPath(); ctx.moveTo(ex + (gx - ex) * 0.22, ey + (gy - ey) * 0.22); ctx.lineTo(ex, ey); ctx.stroke();
       ctx.globalAlpha = 1;
     }
+    // scars where stones landed
+    for (let i = this.fx.length - 1; i >= 0; i--) {
+      const e = this.fx[i];
+      if (e.kind !== 'crater') continue;
+      const age = now - e.t;
+      if (age > 5) { this.fx.splice(i, 1); continue; }
+      if (e.x < vx0 - 1 || e.x > vx1 + 1 || e.y < vy0 - 1 || e.y > vy1 + 1 || !vis[(e.y | 0) * W + (e.x | 0)]) continue;
+      const gx = sx(e.x), gy = sy(e.y), r = ts * Math.min(0.34, 0.12 + age * 1.6);
+      ctx.globalAlpha = Math.min(1, (5 - age) / 2) * 0.5;
+      ctx.fillStyle = '#3b3026'; ctx.beginPath(); ctx.ellipse(gx, gy, r, r * 0.45, 0, 0, 6.3); ctx.fill();
+      ctx.fillStyle = '#6b5a44'; ctx.beginPath(); ctx.ellipse(gx - r * 0.2, gy - r * 0.08, r * 0.55, r * 0.22, 0, 0, 6.3); ctx.fill();
+      ctx.globalAlpha = 1;
+    }
     // the fallen
     for (let i = this.fx.length - 1; i >= 0; i--) {
       const e = this.fx[i];
@@ -991,7 +1034,7 @@ export class Renderer {
       // a short fall (hit, knees go, topple, hit the ground), then he lies still and fades
       const df = gfx.unitAnim === 0 ? 4 : age < 0.09 ? 0 : age < 0.2 ? 1 : age < 0.32 ? 2 : age < 0.44 ? 3 : 4;
       if (UNITS[e.utype].cls !== 'siege' && age > 0.3) { const bx = x + (left ? 1 : -1) * ts * 0.12; ctx.fillStyle = 'rgba(110,24,24,0.5)'; ctx.beginPath(); ctx.ellipse(bx, y, ts * Math.min(0.42, 0.12 + (age - 0.3) * 0.3), ts * 0.13, 0, 0, 6.3); ctx.fill(); }
-      this.blitUnit(unitStrip(e.utype, e.color ?? '#888888', e.rank ?? 0, 'death', '', false), e.utype, df, x, y, k, left);
+      this.blitUnit(unitStrip(e.utype, e.color ?? '#888888', e.rank ?? 0, 'death', '', false, e.civ ?? ''), e.utype, df, x, y, k, left);
       ctx.globalAlpha = 1;
     }
 
@@ -1042,6 +1085,7 @@ export class Renderer {
       }
       ctx.globalAlpha = 1;
     }
+    this.hidden.length = 0; this.occImg.clear();
     let li = 0;
     const flush = (limit: number) => { while (li < list.length && list[li].y < limit) { const e = list[li++]; if (e.b) this.drawBuilding(g, e.b, o, sx, sy, ts, anim, colors); else this.drawUnit(g, e.u!, e.y, o, sx, sy, ts, alpha, anim, colors); } };
     if (!farLod) {
@@ -1062,38 +1106,25 @@ export class Renderer {
       }
     }
     flush(1e9);
+    if (this.hidden.length) this.seeThrough(g, sx, sy, k, anim);
 
-    // projectiles; an arrow that was in flight last frame and is gone now has landed
+    // projectiles. Each is followed from where it was first seen, so its flight is a true arc
+    // (high in the middle); one that was in flight last frame and is gone now has landed.
     const gen = ++this.flyGen;
-    if (gfx.particles) {
-      for (const p of s.projectiles) {
-        if (p.kind === 'rock') continue;
-        const f = this.flying.get(p);
-        if (f) { f.gen = gen; f.x = p.tx; f.y = p.ty; f.a = Math.atan2(p.ty - p.y, p.tx - p.x); } else this.flying.set(p, { gen, x: p.tx, y: p.ty, a: Math.atan2(p.ty - p.y, p.tx - p.x) });
-      }
-      for (const [p, f] of this.flying) {
-        if (f.gen === gen) continue;
-        this.flying.delete(p);
-        // it lands at the target's feet: scatter it a little so the shafts do not hide under him
-        const j = (p.srcId * 7 + Math.round(f.x * 13)) % 11;
-        if (this.fx.length < 380) this.fx.push({ kind: 'stuck', x: f.x + (j - 5) * 0.05 - Math.cos(f.a) * 0.25, y: f.y + 0.18 + (j % 3) * 0.06, t: now, a: f.a, rank: p.kind === 'bolt' ? 1 : 0 });
-      }
-    } else if (this.flying.size) this.flying.clear();
     for (const p of s.projectiles) {
-      const x = p.px + (p.x - p.px) * alpha, y = p.py + (p.y - p.py) * alpha;
-      if (x < vx0 || x > vx1 || y < vy0 || y > vy1 || !vis[(y | 0) * W + (x | 0)]) continue;
-      const total = Math.hypot(p.tx - x, p.ty - y);
-      const arc = p.kind === 'rock' ? Math.sin(Math.min(1, total / 8) * Math.PI) * 1.6 : Math.min(0.5, total * 0.08);
-      const px = sx(x), py = sy(y - arc);
-      if (gfx.shadows) { ctx.fillStyle = 'rgba(0,0,0,0.25)'; ctx.beginPath(); ctx.ellipse(sx(x), sy(y), ts * (p.kind === 'rock' ? 0.16 : 0.1), ts * 0.05, 0, 0, 6.3); ctx.fill(); }
-      if (p.kind === 'rock') { ctx.fillStyle = '#4a4642'; ctx.beginPath(); ctx.arc(px, py, ts * 0.16, 0, 6.3); ctx.fill(); ctx.fillStyle = 'rgba(255,255,255,0.25)'; ctx.beginPath(); ctx.arc(px - ts * 0.05, py - ts * 0.05, ts * 0.06, 0, 6.3); ctx.fill(); }
-      else {
-        const a = Math.atan2(p.ty - y - (arc > 0.1 ? 0.15 : 0), p.tx - x), c = Math.cos(a), sn = Math.sin(a), len = ts * (p.kind === 'bolt' ? 0.26 : 0.36);
-        ctx.strokeStyle = p.kind === 'bolt' ? '#4a3826' : '#d8c9a8'; ctx.lineWidth = Math.max(1, ts * 0.045); ctx.beginPath(); ctx.moveTo(px - c * len, py - sn * len); ctx.lineTo(px, py); ctx.stroke();
-        ctx.fillStyle = '#c9ced4'; ctx.beginPath(); ctx.moveTo(px + c * ts * 0.08, py + sn * ts * 0.08); ctx.lineTo(px - sn * ts * 0.04, py + c * ts * 0.04); ctx.lineTo(px + sn * ts * 0.04, py - c * ts * 0.04); ctx.fill();
-        ctx.strokeStyle = '#f3ead8'; ctx.lineWidth = Math.max(1, ts * 0.06); ctx.beginPath(); ctx.moveTo(px - c * len, py - sn * len); ctx.lineTo(px - c * len * 0.72, py - sn * len * 0.72); ctx.stroke();
-      }
+      const f = this.flying.get(p), a = Math.atan2(p.ty - p.y, p.tx - p.x);
+      if (f) { f.gen = gen; f.x = p.tx; f.y = p.ty; f.a = a; }
+      else this.flying.set(p, { gen, x: p.tx, y: p.ty, a, x0: p.px, y0: p.py, j: p.fromBuilding ? ((this.flyN++ * 5) % 7) / 3 - 1 : 0 });
     }
+    for (const [p, f] of this.flying) {
+      if (f.gen === gen) continue;
+      this.flying.delete(p);
+      if (!gfx.particles || p.kind === 'rock') continue;
+      // it lands at the target's feet: scatter it a little so the shafts do not hide under him
+      const j = (p.srcId * 7 + Math.round(f.x * 13)) % 11;
+      if (this.fx.length < 380) this.fx.push({ kind: 'stuck', x: f.x + (j - 5) * 0.05 - Math.cos(f.a) * 0.25, y: f.y + 0.18 + (j % 3) * 0.06, t: now, a: f.a, rank: p.kind === 'bolt' ? 1 : 0 });
+    }
+    if (s.projectiles.length) this.drawProjectiles(g, alpha, sx, sy, ts, vx0, vy0, vx1, vy1, now);
 
     // particles (dust, debris, sparks)
     if (this.parts.length) {
@@ -1116,7 +1147,7 @@ export class Renderer {
     // effects
     for (let i = this.fx.length - 1; i >= 0; i--) {
       const e = this.fx[i], age = now - e.t;
-      if (e.kind === 'death' || e.kind === 'stuck') continue;
+      if (e.kind === 'death' || e.kind === 'stuck' || e.kind === 'crater') continue;
       const life = e.kind === 'promo' ? 2.2 : 0.9;
       if (age > life) { this.fx.splice(i, 1); continue; }
       if (e.x < vx0 - 2 || e.x > vx1 + 2 || e.y < vy0 - 2 || e.y > vy1 + 2 || !vis[(e.y | 0) * W + (e.x | 0)]) continue;
@@ -1248,7 +1279,9 @@ export class Renderer {
     if (b.progress < 1) {
       // the building goes up in visible stages
       const stage = b.progress < 0.25 ? 0 : b.progress < 0.62 ? 1 : 2;
-      ctx.drawImage(constructionSprite(b.type, civ, color, stage, age, b.type === 'house' ? this.houseVariant(g, b.x, b.y) : ''), dx, dy, dw, dh);
+      const img = constructionSprite(b.type, civ, color, stage, age, b.type === 'house' ? this.houseVariant(g, b.x, b.y) : '');
+      ctx.drawImage(img, dx, dy, dw, dh);
+      if (this.hidden.length) this.occImg.set(b.id, img);
       bar(ctx, dx + dw * 0.1, sy(b.y + b.h) - 6, dw * 0.8, 4, b.progress, '#e8c04a');
     } else {
       const f = b.hp / buildingMaxHp(g, b);
@@ -1256,7 +1289,9 @@ export class Renderer {
       // farms: one of four fields chosen from a hash of the position, never the same as the field
       // beside or above it; stubble once worked out
       const variant = cfg.wall ? this.wallVariant(g, b) : b.type === 'farm' ? 'f' + this.farmVariant(g, b.x, b.y, 0) + (b.food <= 0 ? 'e' : '') : b.type === 'house' ? this.houseVariant(g, b.x, b.y) : '';
-      ctx.drawImage(buildingSprite(b.type, civ, color, dmg, variant, age), dx, dy, dw, dh);
+      const img = buildingSprite(b.type, civ, color, dmg, variant, age);
+      ctx.drawImage(img, dx, dy, dw, dh);
+      if (this.hidden.length) this.occImg.set(b.id, img); // a unit behind it is waiting to be shown through it
       if (!small && !cfg.wall && !cfg.walkable) {
         const meta = buildingMeta(b.type, civ, age, variant);
         // windmill sails
@@ -1329,6 +1364,165 @@ export class Renderer {
   }
 
   // ------------------------------------------------------------------ units
+  /**
+   * Is this unit standing behind a building that will be drawn over it? Only the few tiles just
+   * south of him are looked at (the tallest building, the castle, rises about three and a half
+   * tiles above its footprint), so the test costs a handful of array reads per unit.
+   */
+  private behind(g: Game, u: Unit, yy: number, x: number, y: number, k: number, color: string, strip: string, tool: string, frame: number, face: number) {
+    const tb = g.tileB, tx = u.x | 0, ty = u.y | 0;
+    let bs: number[] | null = null;
+    for (let dy = 0; dy <= 4; dy++) {
+      const yv = ty + dy;
+      if (yv >= H) break;
+      for (let dx = -1; dx <= 1; dx++) {
+        const xv = tx + dx;
+        if (xv < 0 || xv >= W) continue;
+        const id = tb[yv * W + xv];
+        if (!id || (bs && bs.includes(id))) continue;
+        const b = g.buildings.get(id);
+        if (!b) continue;
+        const cfg = BUILDINGS[b.type];
+        if (cfg.walkable || b.y + b.h - 0.01 <= yy) continue; // flat, or drawn before him
+        // does the picture reach up over him? (his head is about 1.4 tiles above his feet)
+        const top = b.y - btop(b.type) / TILE;
+        if (yy < top || yy - 1.45 > b.y + b.h || u.x + 0.6 < b.x || u.x - 0.6 > b.x + b.w) continue;
+        (bs ??= []).push(id);
+      }
+    }
+    // trees: a crown stands about two and a half tiles tall above its foot (row + 0.8)
+    const tk = g.s.treeKind, exp = g.s.explored;
+    for (let dy = 0; dy <= 2; dy++) {
+      const yv = ty + dy;
+      if (yv >= H || yv + 0.8 <= yy) continue;
+      for (let dx = -1; dx <= 1; dx++) {
+        const xv = tx + dx, i = yv * W + xv;
+        if (xv < 0 || xv >= W || tk[i] !== 1 || !exp[i] || Math.abs(xv + 0.5 - u.x) > 1.1) continue;
+        (bs ??= []).push(-1 - i);
+      }
+    }
+    if (!bs) return;
+    const left = face < 0;
+    this.hidden.push({ img: unitStrip(u.type, color, u.rank, strip, tool, false, u.owner >= 0 ? g.s.players[u.owner].civ : ''), type: u.type, frame, x, y, left, color, bs });
+  }
+
+  /**
+   * The parts of units that buildings hide, drawn over the buildings as a soft silhouette in the
+   * owner's colour: the unit's frame is filled with the colour and cut to the building's own
+   * opaque pixels, so only what is really hidden shows. Hidden units are few (those just north
+   * of a building), and each costs four small image operations.
+   */
+  private seeThrough(g: Game, sx: (x: number) => number, sy: (y: number) => number, k: number, anim: number) {
+    const ctx = this.ctx, d = this.dpr, dmap = this.forestDepth(g);
+    const sc = this.scratch ??= document.createElement('canvas'), mk = this.scratchM ??= document.createElement('canvas');
+    for (const h of this.hidden) {
+      const G = unitGeom(h.type), cw = Math.ceil(G.w * k * d), ch = Math.ceil(G.h * k * d);
+      for (const c of [sc, mk]) if (c.width < cw || c.height < ch) { c.width = Math.max(c.width, cw); c.height = Math.max(c.height, ch); }
+      const x = sc.getContext('2d')!, m = mk.getContext('2d')!;
+      const cx = h.x - (h.left ? G.w - G.fx : G.fx) * k, cy = h.y - G.fy * k;
+      // the mask: every occluder's picture over his cell (a building, or a tree: negative id = -1 - tile)
+      m.setTransform(1, 0, 0, 1, 0, 0); m.clearRect(0, 0, cw + 1, ch + 1);
+      let any = false;
+      for (const id of h.bs) {
+        let img: HTMLCanvasElement | undefined, ix: number, iy: number, iw: number, ih: number;
+        if (id < 0) {
+          const i = -1 - id, tx = i % W, ty = (i / W) | 0, L = treeLook(tx, ty, dmap[i]);
+          const sw = this.gfx.envAnim ? [-1, 0, 1, 0][Math.floor(anim * 1.15 + tx * 0.37 + ty * 0.23) & 3] : 0;
+          img = treeSprite(L.v, sw, this.gfx.shadows, L.deep);
+          ix = sx(tx + 0.5) + (L.ox - TREE_FOOT.x * L.s) * k; iy = sy(ty + 0.8) + (L.oy - TREE_FOOT.y * L.s) * k; iw = TREE_W * L.s * k; ih = TREE_H * L.s * k;
+        } else {
+          img = this.occImg.get(id); const b = g.buildings.get(id);
+          if (!img || !b) continue;
+          const bt = btop(b.type);
+          ix = sx(b.x); iy = sy(b.y) - bt * k; iw = b.w * TILE * k; ih = (b.h * TILE + bt) * k;
+        }
+        m.drawImage(img, (ix - cx) * d, (iy - cy) * d, iw * d, ih * d);
+        any = true;
+      }
+      if (!any) continue;
+      // his frame, filled with the colour and cut to the mask
+      x.setTransform(1, 0, 0, 1, 0, 0); x.globalCompositeOperation = 'source-over'; x.clearRect(0, 0, cw + 1, ch + 1);
+      if (h.left) x.setTransform(-1, 0, 0, 1, cw, 0);
+      x.drawImage(h.img, h.frame * G.w * SS, 0, G.w * SS, G.h * SS, 0, 0, cw, ch);
+      x.setTransform(1, 0, 0, 1, 0, 0);
+      x.globalCompositeOperation = 'source-in'; x.fillStyle = shade(h.color, 0.25); x.fillRect(0, 0, cw, ch);
+      x.globalCompositeOperation = 'destination-in'; x.drawImage(mk, 0, 0);
+      x.globalCompositeOperation = 'source-over';
+      ctx.globalAlpha = 0.55;
+      ctx.drawImage(sc, 0, 0, cw, ch, cx, cy, cw / d, ch / d);
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  /**
+   * Arrows, bolts and stones in flight, batched into a few paths. Arrows fly a shallow arc with a
+   * faint streak behind; a wall's volley fans out a little mid-flight and closes on the target.
+   * Stones climb higher, tumble, look bigger near the top of the arc, and their shadow tracks the
+   * ground beneath them.
+   */
+  private drawProjectiles(g: Game, alpha: number, sx: (x: number) => number, sy: (y: number) => number, ts: number, vx0: number, vy0: number, vx1: number, vy1: number, now: number) {
+    const ctx = this.ctx, vis = g.visible, shadows = this.gfx.shadows;
+    const lw = Math.max(1, ts * 0.045);
+    // where a projectile is drawn at a point of its flight: ground position plus height and fan-out
+    const at = (x: number, y: number, ux: number, uy: number, h: number, off: number, out: number[]) => { out[0] = sx(x - uy * off); out[1] = sy(y + ux * off - h); };
+    const A = [0, 0], B = [0, 0], C = [0, 0];
+    const streak = new Path2D(), shaft = new Path2D(), bolt = new Path2D(), head = new Path2D(), fl = new Path2D(), gnd = new Path2D();
+    let rocks = 0;
+    for (const p of g.s.projectiles) {
+      const x = p.px + (p.x - p.px) * alpha, y = p.py + (p.y - p.py) * alpha;
+      if (x < vx0 - 1 || x > vx1 + 1 || y < vy0 - 1 || y > vy1 + 2 || !vis[(y | 0) * W + (x | 0)]) continue;
+      if (p.kind === 'rock') { rocks++; continue; }
+      const f = this.flying.get(p);
+      const x0 = f ? f.x0 : x, y0 = f ? f.y0 : y, j = f ? f.j : 0;
+      const tot = Math.max(0.5, Math.hypot(p.tx - x0, p.ty - y0)), rem = Math.hypot(p.tx - x, p.ty - y);
+      const ux = rem > 1e-3 ? (p.tx - x) / rem : 1, uy = rem > 1e-3 ? (p.ty - y) / rem : 0;
+      const H = p.kind === 'bolt' ? Math.min(0.5, tot * 0.045) : Math.min(1.3, tot * 0.1);
+      const hAt = (q: number) => 4 * H * q * (1 - q), oAt = (q: number) => j * 0.42 * Math.sin(Math.PI * q);
+      const q = Math.max(0, Math.min(1, 1 - rem / tot));
+      at(x, y, ux, uy, hAt(q), oAt(q), A);
+      // a little way back along the flight gives the shaft's angle; further back, the streak's tail
+      const d1 = Math.min(0.25, q * tot), q1 = q - d1 / tot;
+      at(x - ux * d1, y - uy * d1, ux, uy, hAt(q1), oAt(q1), B);
+      const d2 = Math.min(0.9, q * tot), q2 = q - d2 / tot;
+      at(x - ux * d2, y - uy * d2, ux, uy, hAt(q2), oAt(q2), C);
+      let dx = A[0] - B[0], dy = A[1] - B[1];
+      const dl = Math.hypot(dx, dy);
+      if (dl < 1e-3) { dx = ux; dy = uy * 0.8; } else { dx /= dl; dy /= dl; }
+      const len = ts * (p.kind === 'bolt' ? 0.26 : 0.38), tx = A[0] - dx * len, ty = A[1] - dy * len;
+      if (d2 > 0.05) { streak.moveTo(C[0], C[1]); streak.lineTo(tx, ty); }
+      const sp = p.kind === 'bolt' ? bolt : shaft;
+      sp.moveTo(tx, ty); sp.lineTo(A[0], A[1]);
+      const hw = ts * 0.045;
+      head.moveTo(A[0] + dx * ts * 0.09, A[1] + dy * ts * 0.09); head.lineTo(A[0] - dy * hw, A[1] + dx * hw); head.lineTo(A[0] + dy * hw, A[1] - dx * hw); head.closePath();
+      fl.moveTo(tx, ty); fl.lineTo(tx + dx * len * 0.28, ty + dy * len * 0.28);
+      if (shadows) { const gx = sx(x - uy * oAt(q)), gy = sy(y + ux * oAt(q)); gnd.moveTo(gx + ts * 0.1, gy); gnd.ellipse(gx, gy, ts * 0.1, ts * 0.035, 0, 0, 6.3); }
+    }
+    if (shadows) { ctx.fillStyle = 'rgba(0,0,0,0.2)'; ctx.fill(gnd); }
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(255,248,230,0.32)'; ctx.lineWidth = Math.max(1, ts * 0.05); ctx.stroke(streak);
+    ctx.lineCap = 'butt';
+    ctx.strokeStyle = '#2a1f14'; ctx.lineWidth = lw + 1; ctx.stroke(shaft); ctx.stroke(bolt); // a dark edge keeps shafts visible on light ground
+    ctx.strokeStyle = '#e2d3ae'; ctx.lineWidth = lw; ctx.stroke(shaft);
+    ctx.strokeStyle = '#6a5034'; ctx.stroke(bolt);
+    ctx.fillStyle = '#d4d9de'; ctx.fill(head);
+    ctx.strokeStyle = '#fbf6ea'; ctx.lineWidth = Math.max(1.2, ts * 0.07); ctx.stroke(fl);
+    if (!rocks) return;
+    for (const p of g.s.projectiles) {
+      if (p.kind !== 'rock') continue;
+      const x = p.px + (p.x - p.px) * alpha, y = p.py + (p.y - p.py) * alpha;
+      if (x < vx0 - 1 || x > vx1 + 1 || y < vy0 - 1 || y > vy1 + 4 || !vis[(y | 0) * W + (x | 0)]) continue;
+      const f = this.flying.get(p), x0 = f ? f.x0 : x, y0 = f ? f.y0 : y;
+      const tot = Math.max(0.5, Math.hypot(p.tx - x0, p.ty - y0)), q = Math.max(0, Math.min(1, 1 - Math.hypot(p.tx - x, p.ty - y) / tot));
+      const H = Math.min(3.2, 0.8 + tot * 0.3), h = 4 * H * q * (1 - q);
+      if (shadows) { const r = ts * 0.17 * (1 - (h / (H + 1)) * 0.45); ctx.fillStyle = `rgba(0,0,0,${(0.32 - h * 0.05).toFixed(3)})`; ctx.beginPath(); ctx.ellipse(sx(x), sy(y), r, r * 0.42, 0, 0, 6.3); ctx.fill(); }
+      const px = sx(x), py = sy(y - h), r = ts * (0.14 + h * 0.012), rot = now * 9 + p.srcId;
+      ctx.fillStyle = '#2b2825'; ctx.beginPath(); ctx.arc(px, py, r + 1, 0, 6.3); ctx.fill();
+      ctx.fillStyle = '#5d5853'; ctx.beginPath(); ctx.arc(px, py, r, 0, 6.3); ctx.fill();
+      ctx.fillStyle = '#86807a'; ctx.beginPath(); ctx.arc(px + Math.cos(rot) * r * 0.35, py + Math.sin(rot) * r * 0.35, r * 0.42, 0, 6.3); ctx.fill(); // a lighter facet turning as it tumbles
+      ctx.fillStyle = 'rgba(255,255,255,0.22)'; ctx.beginPath(); ctx.arc(px - r * 0.35, py - r * 0.35, r * 0.3, 0, 6.3); ctx.fill();
+    }
+  }
+
   /** One unit frame from its strip; units facing left use the strip's cached mirror image. */
   private blitUnit(img: HTMLCanvasElement, type: string, frame: number, x: number, y: number, k: number, left: boolean) {
     const ctx = this.ctx, G = unitGeom(type), cw = G.w * SS, ch = G.h * SS;
@@ -1340,14 +1534,15 @@ export class Renderer {
   private drawUnit(g: Game, u: Unit, yy: number, o: DrawOpts, sx: (x: number) => number, sy: (y: number) => number, ts: number, alpha: number, now: number, colors: string[]) {
     const ctx = this.ctx, gfx = this.gfx, k = ts / TILE;
     const cfg = UNITS[u.type];
-    const x = sx(u.px + (u.x - u.px) * alpha), y = sy(yy);
-    const color = u.owner >= 0 ? colors[u.owner] : '#888888';
+    const wx = u.px + (u.x - u.px) * alpha, y = sy(yy);
+    let x = sx(wx), face = u.face;
+    const color = u.owner >= 0 ? colors[u.owner] : '#888888', civ = u.owner >= 0 ? g.s.players[u.owner].civ : '';
     const sel = o.selected.has(u.id);
     const r = unitRadius(u.type) * ts;
     const small = ts < 13;
     const carrying = u.carry >= 1 && !!u.carryKind && u.order?.t === 'gather' && u.order.phase === 2;
     // the shadow usually comes baked into the strip; drawn apart when something must go between them
-    const bake = gfx.shadows && !small && !sel && o.hover !== u.id && !carrying;
+    const bake = gfx.shadows && !small && !sel && o.hover !== u.id;
     if (gfx.shadows && !small && !bake) ctx.drawImage(shadowBlob(), x - r * 1.35, y - r * 0.66, r * 3.6, r * 1.5);
     if (sel) { ctx.strokeStyle = '#ffffff'; ctx.lineWidth = Math.max(1.2, ts * 0.05); ctx.beginPath(); ctx.ellipse(x, y, r * 1.5, r * 0.8, 0, 0, 6.3); ctx.stroke(); }
     else if (o.hover === u.id) { ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.ellipse(x, y, r * 1.5, r * 0.8, 0, 0, 6.3); ctx.stroke(); }
@@ -1366,10 +1561,16 @@ export class Renderer {
         else if (ord.t === 'build' || ord.t === 'repair') tool = 'hammer';
         else if (ord.t === 'plant') tool = 'hoe';
         else if (ord.t === 'hunt') tool = 'huntspear';
-        if (ord.t === 'gather' && ord.phase === 2) tool = '';
+        if (ord.t === 'gather' && ord.phase === 2) tool = carrying ? 'c:' + (u.carryKind === 'food' ? 'food' : u.carryKind) : '';
         if (ord.t === 'gather' && ord.phase === 3) tool = 'hatchet'; // cutting a way out of regrown forest
       }
       const full = gfx.unitAnim > 0;
+      // struck: a short recoil away from the way he faces, and a spark where the blow lands
+      let hs = this.hurt.get(u);
+      if (!hs) this.hurt.set(u, hs = { hp: u.hp, t: -9 });
+      else if (u.hp < hs.hp - 0.01) { hs.t = now; if (o.animate && gfx.particles && this.parts.length < 360) this.burst(wx, yy - (cfg.cls === 'cavalry' ? 0.75 : 0.5), 3, ['#fff3c4', '#ffffff', '#c23a2a'], 1.3, 0.22); }
+      hs.hp = u.hp;
+      if (full && now - hs.t < 0.16) x -= face * k * 1.8 * (1 - (now - hs.t) / 0.16);
       // timers move in 0.1 s ticks; interpolate them so a swing is smooth between ticks
       const anim = u.anim - alpha * TICK, cd = u.cd - alpha * TICK;
       let strip = 'base', frame = 0;
@@ -1387,15 +1588,20 @@ export class Renderer {
       } else if (cfg.attack > 0 && cfg.cls !== 'animal' && (u.target || ord?.t === 'attack') && !(u.type === 'villager' && !tool)) {
         // squared up to the enemy: guard, and wind up just before the blow lands
         if (full) { strip = 'attack'; frame = cd > 0 && cd < windupTime(u.type) ? 1 : 0; }
-      } else if (full && cfg.cls !== 'animal' && cfg.cls !== 'siege' && (Math.floor(now * 1.3 + u.id * 0.37) & 1)) frame = 1; // standing easy: a slow breath
-      const baked = bake ? unitStripShadowed(u.type, color, u.rank, strip, tool, gfx.vetFx, u.face < 0) : null;
-      if (baked) { const G = unitGeom(u.type), cw = G.w * SS; ctx.drawImage(baked, frame * cw, 0, cw, G.h * SS, x - (u.face < 0 ? G.w - G.fx : G.fx) * k, y - G.fy * k, G.w * k, G.h * k); }
+      } else if (full && cfg.cls !== 'animal' && cfg.cls !== 'siege') {
+        // standing easy: a slow breath, and now and then, out of step with his neighbours, he
+        // shifts his weight, looks over his shoulder or leans on his weapon
+        const act = ord ? 0 : idleAct(u.id, now);
+        if (act === 1 || act === 3) { strip = 'idle'; frame = act === 1 ? 0 : 1; }
+        else { if (act === 2) face = -face; if (Math.floor(now * 1.3 + u.id * 0.37) & 1) frame = 1; }
+      }
+      const baked = bake ? unitStripShadowed(u.type, color, u.rank, strip, tool, gfx.vetFx, face < 0, civ) : null;
+      if (baked) { const G = unitGeom(u.type), cw = G.w * SS; if (stripStandIn) frame = 0; ctx.drawImage(baked, frame * cw, 0, cw, G.h * SS, x - (face < 0 ? G.w - G.fx : G.fx) * k, y - G.fy * k, G.w * k, G.h * k); }
       else {
         if (bake) ctx.drawImage(shadowBlob(), x - r * 1.35, y - r * 0.66, r * 3.6, r * 1.5); // no room in the cell for it
-        // what the villager carries home
-        if (carrying) { const cs = 12 * k; ctx.drawImage(carrySprite(u.carryKind!), x - u.face * 7 * k - cs / 2, y - 24 * k, cs, cs); }
-        this.blitUnit(unitStrip(u.type, color, u.rank, strip, tool, gfx.vetFx), u.type, frame, x, y, k, u.face < 0);
+        this.blitUnit(unitStrip(u.type, color, u.rank, strip, tool, gfx.vetFx, civ), u.type, frame, x, y, k, face < 0);
       }
+      this.behind(g, u, yy, x, y, k, color, strip, tool, frame, face);
       // dust kicked up by cavalry at speed
       if (full && o.animate && gfx.particles && cfg.cls === 'cavalry' && u.moving && ((this.frame + u.id) % 8 === 0) && this.parts.length < 300) {
         const wx = u.px + (u.x - u.px) * alpha - u.face * 0.32, wy = yy - 0.02;
@@ -1404,10 +1610,14 @@ export class Renderer {
       // monks at work
       if (cfg.cls === 'monk' && ord?.t === 'heal' && u.anim > 0 && gfx.particles) { ctx.strokeStyle = 'rgba(160,255,150,0.6)'; ctx.lineWidth = 1.5; const p = (now * 1.4 + u.id) % 1; ctx.beginPath(); ctx.ellipse(x, y, ts * (0.3 + p * 0.5), ts * (0.15 + p * 0.25), 0, 0, 6.3); ctx.stroke(); }
     }
-    // rank insignia: chevrons above the head with a minimum on-screen size
-    if (u.rank > 0) {
-      const kk = Math.max(3.6, ts * 0.13), top = y - (small ? ts * 0.75 : ts * (cfg.cls === 'cavalry' ? 1.38 : 1.1)) - kk;
-      const ch = this.chevrons(u.rank, kk), d = this.dpr;
+    // rank insignia. Up close the soldier's own kit carries his rank (metal, cape, crest, plume,
+    // the gold halo), so chevrons are kept for the unit under the cursor or selected; zoomed out,
+    // where kit no longer reads, every veteran wears small ones.
+    // Zoomed out the marks are single chevrons, their metal telling the rank, Gold's a size larger.
+    const focus = sel || o.hover === u.id;
+    if (u.rank > 0 && (focus || ts < CHEV_ZOOM)) {
+      const kk = focus ? Math.max(3.6, ts * 0.13) : Math.max(2.4, ts * 0.09) * (u.rank === 3 ? 1.3 : 1), top = y - (small ? ts * 0.75 : ts * (cfg.cls === 'cavalry' ? 1.38 : 1.1)) - kk;
+      const ch = this.chevrons(u.rank, kk, focus ? u.rank : 1), d = this.dpr;
       // one cached picture per rank and size, placed on whole device pixels (sharp, and no per-unit paths)
       ctx.drawImage(ch.c, Math.round((x - ch.ox) * d) / d, Math.round((top - ch.oy) * d) / d, ch.c.width / d, ch.c.height / d);
     }
@@ -1447,24 +1657,24 @@ export class Renderer {
     }
   }
 
-  /** Rank chevrons for one rank at one size, drawn at device resolution; (ox, oy) is where (x, top) falls in it. */
+  /** n rank chevrons in one rank's metal at one size, drawn at device resolution; (ox, oy) is where (x, top) falls in it. */
   private chev = new Map<number, { c: HTMLCanvasElement; ox: number; oy: number }>();
   private chevDpr = 0;
-  private chevrons(rank: number, kk0: number) {
+  private chevrons(rank: number, kk0: number, n = rank) {
     if (this.chevDpr !== this.dpr) { this.chev.clear(); this.chevDpr = this.dpr; }
-    const q = Math.round(kk0 * 20), key = q * 4 + rank;
+    const q = Math.round(kk0 * 20), key = (q * 4 + rank) * 4 + n;
     let e = this.chev.get(key);
     if (e) return e;
     if (this.chev.size > 96) this.chev.clear(); // zooming walks through sizes; keep the set small
     const kk = q / 20, d = this.dpr, lw = Math.max(2.4, kk * 0.7), pad = lw / 2 + 1;
     const ox = kk + pad, oy = kk * 0.5 + pad;
     const c = document.createElement('canvas');
-    c.width = Math.ceil((2 * kk + 2 * pad) * d); c.height = Math.ceil((kk * 0.5 + (rank - 1) * kk * 0.55 + 2 * pad) * d);
+    c.width = Math.ceil((2 * kk + 2 * pad) * d); c.height = Math.ceil((kk * 0.5 + (n - 1) * kk * 0.55 + 2 * pad) * d);
     const x = c.getContext('2d')!;
     x.setTransform(d, 0, 0, d, 0, 0); x.lineCap = 'butt'; x.lineJoin = 'miter';
     x.strokeStyle = '#1a1a1a'; x.lineWidth = lw;
     for (let pass = 0; pass < 2; pass++) {
-      for (let k = 0; k < rank; k++) { x.beginPath(); x.moveTo(ox - kk, oy + k * kk * 0.55); x.lineTo(ox, oy - kk * 0.5 + k * kk * 0.55); x.lineTo(ox + kk, oy + k * kk * 0.55); x.stroke(); }
+      for (let k = 0; k < n; k++) { x.beginPath(); x.moveTo(ox - kk, oy + k * kk * 0.55); x.lineTo(ox, oy - kk * 0.5 + k * kk * 0.55); x.lineTo(ox + kk, oy + k * kk * 0.55); x.stroke(); }
       x.strokeStyle = RANK_COLORS[rank]; x.lineWidth = Math.max(1.2, kk * 0.34);
     }
     e = { c, ox, oy };
