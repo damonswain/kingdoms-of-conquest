@@ -1045,6 +1045,19 @@ export class Renderer {
     const hz = at(b.x - 1, b.y) || at(b.x + 1, b.y), vt = at(b.x, b.y - 1) || at(b.x, b.y + 1);
     return vt && hz ? 'x' : vt ? 'v' : 'h';
   }
+  /** Which of the four crops a field at (x, y) grows: hashed from its position, then turned to differ from the fields to its left and above. */
+  private farmVariant(g: Game, x: number, y: number, depth: number): number {
+    let v = Math.floor(hash2(x, y, 57) * 4) & 3;
+    if (depth > 6) return v;
+    const taken: number[] = [];
+    for (const [tx, ty] of [[x - 1, y + 1], [x + 1, y - 1], [x - 1, y - 1]]) {
+      if (tx < 0 || ty < 0 || tx >= W || ty >= H) continue;
+      const id = g.tileB[ty * W + tx], nb = id ? g.buildings.get(id) : undefined;
+      if (nb && nb.type === 'farm' && (nb.x < x || nb.y < y)) taken.push(this.farmVariant(g, nb.x, nb.y, depth + 1));
+    }
+    for (let i = 0; i < 3 && taken.includes(v); i++) v = (v + 1) & 3;
+    return v;
+  }
   private drawBuilding(g: Game, b: Building, o: DrawOpts, sx: (x: number) => number, sy: (y: number) => number, ts: number, now: number, colors: string[]) {
     const ctx = this.ctx, gfx = this.gfx, k = ts / TILE;
     const cfg = BUILDINGS[b.type], civ = g.s.players[b.owner].civ, color = colors[b.owner], age = g.s.players[b.owner].age;
@@ -1058,8 +1071,9 @@ export class Renderer {
     } else {
       const f = b.hp / buildingMaxHp(g, b);
       const dmg = cfg.wall ? (f < 0.4 ? 1 : 0) : f < 0.33 ? 2 : f < 0.66 ? 1 : 0;
-      // farms: one of four fields chosen by position (fields side by side always differ), or stubble once worked out
-      const variant = cfg.wall && !cfg.gate ? this.wallVariant(g, b) : b.type === 'farm' ? 'f' + ((((b.x / 3) | 0) + 2 * ((b.y / 3) | 0)) % 4) + (b.food <= 0 ? 'e' : '') : '';
+      // farms: one of four fields chosen from a hash of the position, never the same as the field
+      // beside or above it; stubble once worked out
+      const variant = cfg.wall && !cfg.gate ? this.wallVariant(g, b) : b.type === 'farm' ? 'f' + this.farmVariant(g, b.x, b.y, 0) + (b.food <= 0 ? 'e' : '') : '';
       ctx.drawImage(buildingSprite(b.type, civ, color, dmg, variant, age), dx, dy, dw, dh);
       if (!small && !cfg.wall && !cfg.walkable) {
         const meta = buildingMeta(b.type, civ, age);
