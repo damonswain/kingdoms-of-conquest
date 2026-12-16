@@ -813,13 +813,64 @@ function drawUnitFrame(x: Ctx, type: string, color: string, rank: number, strip:
  */
 export function unitStrip(type: string, color: string, rank: number, strip: string, tool = '', glow = true, civ = ''): HTMLCanvasElement {
   const key = `us|${type}|${color}|${rank}|${strip}|${tool}|${glow && rank === 3}|${civ}`;
-  let c = cache.get(key);
+  const c = stripGet(key);
   if (c) return c;
-  c = buildStrip(type, color, rank, strip, tool, glow, civ);
-  cache.set(key, c);
-  stripBytes += c.width * c.height * 4;
+  const t0 = performance.now(), b = buildStrip(type, color, rank, strip, tool, glow, civ);
+  buildMs += performance.now() - t0; buildMax = Math.max(buildMax, buildMs);
+  return stripPut(key, b);
+}
+
+// ---- strip memory
+//
+// Every (type, colour, rank, strip, tool, civ) is a canvas of its own, and a long game with
+// four players meets hundreds of them. Strips remember when they were last drawn (game time);
+// once a second (unitStripTick) those not drawn for STRIP_IDLE seconds are dropped, but only while
+// the total is over STRIP_BUDGET, so a small game keeps everything and nothing on screen is
+// ever dropped. Over STRIP_HARD the idle time shrinks to STRIP_IDLE_HARD. A dropped strip is
+// simply rebuilt if its unit comes back into view.
+interface StripEntry { c: HTMLCanvasElement; used: number; bytes: number }
+const strips = new Map<string, StripEntry>();
+/** The key each strip canvas is stored under (its mirror lives at key + '|M'). */
+const stripKey = new WeakMap<HTMLCanvasElement, string>();
+export const STRIP_BUDGET = 32 << 20, STRIP_HARD = 160 << 20, STRIP_IDLE = 60, STRIP_IDLE_HARD = 8;
+let stripBytes = 0, stripClock = 0, lastSweep = 0, stripBuilt = 0, stripDropped = 0;
+function stripGet(key: string): HTMLCanvasElement | undefined {
+  const e = strips.get(key);
+  if (!e) return undefined;
+  e.used = stripClock;
+  return e.c;
+}
+function stripPut(key: string, c: HTMLCanvasElement): HTMLCanvasElement {
+  const bytes = c.width * c.height * 4, old = strips.get(key);
+  if (old) stripBytes -= old.bytes;
+  strips.set(key, { c, used: stripClock, bytes });
+  stripKey.set(c, key);
+  stripBytes += bytes; stripBuilt++;
   return c;
 }
+/**
+ * Called once per drawn frame with the game time (seconds), so a paused game drops nothing;
+ * drops strips that have gone unused. Returns how many were dropped.
+ */
+export function unitStripTick(now: number): number {
+  buildMs = 0;
+  if (now < stripClock - 1) { for (const e of strips.values()) e.used = now; lastSweep = now; } // a new or loaded game: time starts again
+  stripClock = now;
+  if (now - lastSweep < 1) return 0;
+  lastSweep = now;
+  if (stripBytes <= STRIP_BUDGET) return 0;
+  const idle = stripBytes > STRIP_HARD ? STRIP_IDLE_HARD : STRIP_IDLE;
+  let n = 0;
+  for (const [k, e] of strips) {
+    if (now - e.used <= idle) continue;
+    strips.delete(k); stripBytes -= e.bytes; n++;
+    if (stripBytes <= STRIP_BUDGET * 0.8) break;
+  }
+  stripDropped += n;
+  return n;
+}
+/** Strip memory figures (developer panel and playtests). */
+export function unitStripStats() { const m = buildMax; buildMax = 0; return { bytes: stripBytes, count: strips.size, built: stripBuilt, dropped: stripDropped, worstBuildMs: +m.toFixed(1) }; }
 function buildStrip(type: string, color: string, rank: number, strip: string, tool: string, glow: boolean, civ: string): HTMLCanvasElement {
   let c: HTMLCanvasElement;
   const G = unitGeom(type), n = STRIP_FRAMES[strip] ?? 1;
@@ -860,7 +911,7 @@ const shadowFits = new Map<string, boolean>();
  */
 export function unitStripShadowed(type: string, color: string, rank: number, strip: string, tool: string, glow: boolean, left: boolean, civ = ''): HTMLCanvasElement | null {
   const key = `uss|${type}|${color}|${rank}|${strip}|${tool}|${glow && rank === 3}|${civ}`;
-  let c = cache.get(key + (left ? 'L' : 'R'));
+  let c = stripGet(key + (left ? 'L' : 'R'));
   if (c) return c;
   const G = unitGeom(type), [sx, sy, sw, sh] = unitShadowRect(type);
   let fits = shadowFits.get(type);
@@ -869,7 +920,13 @@ export function unitStripShadowed(type: string, color: string, rank: number, str
     shadowFits.set(type, fits);
   }
   if (!fits) return null;
-  const plain = cache.get(`us|${type}|${color}|${rank}|${strip}|${tool}|${glow && rank === 3}|${civ}`) ?? buildStrip(type, color, rank, strip, tool, glow, civ);
+  // this frame has spent its building time: stand in with a strip of the same soldier already
+  // at hand (first frame only, see stripStandIn), and build this one in a later frame
+  const fam = `${type}|${color}|${civ}|${left ? 'L' : 'R'}`;
+  stripStandIn = false;
+  if (buildMs > BUILD_MS) { const si = standIns.get(fam); if (si) { stripStandIn = true; return si; } }
+  const t0 = performance.now();
+  const plain = strips.get(`us|${type}|${color}|${rank}|${strip}|${tool}|${glow && rank === 3}|${civ}`)?.c ?? buildStrip(type, color, rank, strip, tool, glow, civ);
   const n = Math.round(plain.width / (G.w * S)), blob = shadowBlob();
   for (const lf of [false, true]) {
     const [cv, x] = canvas(G.w * n, G.h);
@@ -878,27 +935,38 @@ export function unitStripShadowed(type: string, color: string, rank: number, str
     x.setTransform(1, 0, 0, 1, 0, 0);
     if (lf) { const cw = G.w * S; for (let f = 0; f < n; f++) { x.setTransform(-1, 0, 0, 1, (2 * f + 1) * cw, 0); x.drawImage(plain, f * cw, 0, cw, plain.height, f * cw, 0, cw, plain.height); } }
     else x.drawImage(plain, 0, 0);
-    cache.set(key + (lf ? 'L' : 'R'), cv);
-    stripBytes += cv.width * cv.height * 4;
+    stripPut(key + (lf ? 'L' : 'R'), cv);
     if (lf === left) c = cv;
+    const fk = `${type}|${color}|${civ}|${lf ? 'L' : 'R'}`;
+    if (strip === 'base' && !standIns.has(fk)) { const [one, ox] = canvas(G.w, G.h); ox.setTransform(1, 0, 0, 1, 0, 0); ox.drawImage(cv, 0, 0, G.w * S, G.h * S, 0, 0, G.w * S, G.h * S); standIns.set(fk, one); }
   }
+  buildMs += performance.now() - t0; buildMax = Math.max(buildMax, buildMs);
   return c!;
 }
-let stripBytes = 0;
-const mirrors = new WeakMap<HTMLCanvasElement, HTMLCanvasElement>();
+/** Set by unitStripShadowed when it returned a stand-in: draw its frame 0 (standing) this frame. */
+export let stripStandIn = false;
+/**
+ * One standing frame of each soldier (type, colour, civ, facing; about 47 KB each, never
+ * dropped), lent while his own strip waits to be built, so coming back to an army whose strips
+ * were let go spreads the rebuilding over a few frames instead of stalling one.
+ */
+const standIns = new Map<string, HTMLCanvasElement>();
+/** Milliseconds of strip building per frame before the rest wait for later frames (when a stand-in exists). */
+const BUILD_MS = 4;
+let buildMs = 0, buildMax = 0;
 /**
  * The same strip facing left: every frame flipped inside its own cell, so the unit stands at
  * (w - fx, fy). Made on first use; drawing it needs no transform change per unit.
  */
 export function unitStripLeft(c: HTMLCanvasElement, type: string): HTMLCanvasElement {
-  let m = mirrors.get(c);
-  if (m) return m;
+  const key = (stripKey.get(c) ?? '?') + '|M';
+  let m = stripGet(key);
+  if (m && m.width === c.width) return m;
   const G = unitGeom(type), cw = G.w * S, n = Math.round(c.width / cw);
   m = document.createElement('canvas'); m.width = c.width; m.height = c.height;
   const x = m.getContext('2d')!;
   for (let f = 0; f < n; f++) { x.setTransform(-1, 0, 0, 1, (2 * f + 1) * cw, 0); x.drawImage(c, f * cw, 0, cw, c.height, f * cw, 0, cw, c.height); }
-  mirrors.set(c, m);
-  stripBytes += m.width * m.height * 4;
+  if (stripKey.has(c)) stripPut(key, m);
   return m;
 }
 /** Bytes held by unit strips built so far (for the developer panel and the playtest). */

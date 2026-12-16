@@ -13,7 +13,7 @@ import { UNITS, unitRadius } from '../config/units';
 import { BUILDINGS } from '../config/buildings';
 import { RANK_COLORS, RANK_NAMES } from '../config/veterans';
 import { unitStats, buildingMaxHp } from '../entities/stats';
-import { unitStrip, unitGeom, workFrame, windupTime, WALK0, WALKN, buildingSprite, buildingShadow, buildingMeta, constructionSprite, ruinSprite, forgetBuildingAge, nodeSprite, treeSprite, shrubSprite, groundPlant, shadowBlob, shade, btop, shadowPad, TREE_W, TREE_H, TREE_FOOT, unitStripLeft, unitStripShadowed } from './sprites';
+import { unitStrip, unitGeom, workFrame, windupTime, WALK0, WALKN, buildingSprite, buildingShadow, buildingMeta, constructionSprite, ruinSprite, forgetBuildingAge, nodeSprite, treeSprite, shrubSprite, groundPlant, shadowBlob, shade, btop, shadowPad, TREE_W, TREE_H, TREE_FOOT, unitStripLeft, unitStripShadowed, unitStripTick, stripStandIn } from './sprites';
 import { hash2 } from '../core/rng';
 
 export const TILE = 32;
@@ -934,6 +934,7 @@ export class Renderer {
     const ctx = this.ctx, gfx = this.gfx;
     this.frame++;
     const now = o.realTime;
+    unitStripTick(g.s.time); // strips not drawn for a while (game time) are let go
     const dt = Math.min(0.1, Math.max(0, now - this.lastT));
     this.lastT = now;
     if (g.dirty.length) { for (const i of g.dirty) { const key = ((((i / W) | 0) / CH) | 0) * CHN + (((i % W) / CH) | 0); this.farDirty.add(key); } g.dirty.length = 0; }
@@ -1595,7 +1596,7 @@ export class Renderer {
         else { if (act === 2) face = -face; if (Math.floor(now * 1.3 + u.id * 0.37) & 1) frame = 1; }
       }
       const baked = bake ? unitStripShadowed(u.type, color, u.rank, strip, tool, gfx.vetFx, face < 0, civ) : null;
-      if (baked) { const G = unitGeom(u.type), cw = G.w * SS; ctx.drawImage(baked, frame * cw, 0, cw, G.h * SS, x - (face < 0 ? G.w - G.fx : G.fx) * k, y - G.fy * k, G.w * k, G.h * k); }
+      if (baked) { const G = unitGeom(u.type), cw = G.w * SS; if (stripStandIn) frame = 0; ctx.drawImage(baked, frame * cw, 0, cw, G.h * SS, x - (face < 0 ? G.w - G.fx : G.fx) * k, y - G.fy * k, G.w * k, G.h * k); }
       else {
         if (bake) ctx.drawImage(shadowBlob(), x - r * 1.35, y - r * 0.66, r * 3.6, r * 1.5); // no room in the cell for it
         this.blitUnit(unitStrip(u.type, color, u.rank, strip, tool, gfx.vetFx, civ), u.type, frame, x, y, k, face < 0);
