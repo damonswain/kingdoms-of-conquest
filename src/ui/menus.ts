@@ -252,6 +252,7 @@ export class Menus {
     const id = Number(t.dataset.id ?? -1);
     switch (a) {
       case 'close': this.close(); break;
+      case 'galage': this.galleryAge = Number(t.dataset.n); this.gallery(); break;
       case 'new': this.newGame(); break;
       case 'back': this.mainMenu(); break;
       case 'defaults': { const pl = this.draft.players; this.draft = defaultSettings(); this.draft.players = this.draft.players.slice(0, Math.max(1, pl.length)); this.newGame(); break; }
@@ -495,6 +496,8 @@ export class Menus {
       <div class="row end"><button data-a="settings">Settings &amp; shortcuts</button><button data-a="${this.app.game ? 'close' : 'back'}">Back</button></div>`, true, true);
   }
 
+  /** The age whose buildings the sprite gallery shows (0 Dark, 1 Feudal, 2 Castle). */
+  private galleryAge = 2;
   /** Developer aid: every sprite on one page. */
   gallery() {
     const g = this.app.game;
@@ -505,9 +508,10 @@ export class Menus {
     for (const t of Object.keys(UNITS)) h += `<div><b>${UNITS[t].name}</b><br>${['base', 'attack', 'death'].map((st) => img(unitStrip(t, col, 0, st), 64)).join('')}${UNITS[t].military ? '<br>' + ['base', 'attack', 'death'].map((st) => img(unitStrip(t, foe, 3, st), 64)).join('') : ''}</div>`;
     h += '<h4>Villager at work (chop, mine, farm, build, gather), then hunting</h4>' + STRIPS.filter((st) => st in WORK).map((st) => img(unitStrip('villager', col, 0, st), 64)).join('<br>') + '<br>' + img(unitStrip('villager', col, 0, 'base', 'huntspear'), 64) + img(unitStrip('villager', col, 0, 'attack', 'huntspear'), 64);
     h += '<h4>Ranks side by side</h4>' + ['swordsman', 'archer', 'knight', 'spearman', 'monk'].map((t) => [0, 1, 2, 3].map((r) => img(unitPortrait(t, col, r), 80)).join('')).join('<br>');
-    h += '<h4>Buildings by civilization (sound, battered, ruined, construction stages)</h4>';
-    for (const civ of CIV_IDS) { h += `<div><b>${CIVS[civ].name}</b><br>`; for (const t of Object.keys(BUILDINGS)) h += img(buildingSprite(t, civ, CIVS[civ].color), BUILDINGS[t].wall ? 60 : 110); h += '</div>'; }
-    h += '<div>' + [0, 1, 2].map((st) => img(constructionSprite('barracks', 'english', col, st), 110)).join('') + [1, 2].map((d) => img(buildingSprite('barracks', 'english', col, d), 110)).join('') + [1, 2].map((d) => img(buildingSprite('castle', 'english', col, d), 130)).join('') + '</div>';
+    const age = this.galleryAge, bimg = (c: HTMLCanvasElement) => img(c, Math.round((c.height / 2) * 0.8));
+    h += `<h4>Buildings by civilization (sound, battered, ruined, construction stages) — ${['<b>Dark Age</b>', '<b>Feudal Age</b>', '<b>Castle Age</b>'][age]} ${[0, 1, 2].map((a) => `<button data-a="galage" data-n="${a}"${a === age ? ' class="primary"' : ''}>${['Dark', 'Feudal', 'Castle'][a]}</button>`).join('')}</h4>`;
+    for (const civ of CIV_IDS) { h += `<div><b>${CIVS[civ].name}</b><br>`; for (const t of Object.keys(BUILDINGS)) h += bimg(buildingSprite(t, civ, CIVS[civ].color, 0, '', age)); h += '</div>'; }
+    h += '<div>' + [0, 1, 2].map((st) => bimg(constructionSprite('barracks', 'english', col, st, age))).join('') + [1, 2].map((d) => bimg(buildingSprite('barracks', 'english', col, d, '', age))).join('') + [1, 2].map((d) => bimg(buildingSprite('castle', 'english', col, d, '', age))).join('') + '</div>';
     h += '<h4>Trees and resources</h4>' + [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((v) => img(treeSprite(v, 0, true), 120)).join('') + ['gold', 'stone', 'berries', 'carcass'].map((n) => img(nodeSprite(n, 0, false), 64)).join('');
     this.open('gallery', 'Sprite gallery', h + '<div class="row end"><button data-a="close">Close</button></div>', false, true);
   }

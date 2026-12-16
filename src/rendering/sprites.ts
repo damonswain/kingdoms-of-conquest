@@ -10,9 +10,9 @@ import { CIVS } from '../config/civilizations';
 import { RANK_COLORS } from '../config/veterans';
 
 import { type Ctx, S, canvas, shade, mix, line, circ, ell, rrect, poly, hash, masonry } from './materials';
-import { BTOP, drawBuilding, type BuildingMeta } from './buildingArt';
+import { BTOP, btop, drawBuilding, type BuildingMeta } from './buildingArt';
 
-export { shade, BTOP };
+export { shade, BTOP, btop };
 export type { BuildingMeta };
 
 const cache = new Map<string, HTMLCanvasElement>();
@@ -768,28 +768,31 @@ const metas = new Map<string, BuildingMeta>();
 /** How far a building's shadow canvas reaches past the right-hand edge of its footprint (logical pixels). */
 export const SHADOW_PAD = 72;
 const SHADOW_SHEAR = 0.6, SHADOW_FLAT = 0.2;
+/** How far this building type's shadow canvas reaches past its footprint: enough for the shadow of its highest point. */
+export function shadowPad(type: string): number { const cfg = BUILDINGS[type]; return Math.max(SHADOW_PAD, Math.ceil(SHADOW_SHEAR * (btop(type) + cfg.h * 32))); }
 
 function paint(type: string, civId: string, color: string, variant: string, age: number): { cv: HTMLCanvasElement; meta: BuildingMeta; shadow: HTMLCanvasElement } {
-  const cfg = BUILDINGS[type];
+  const cfg = BUILDINGS[type], BTOP = btop(type);
   const w = cfg.w * 32, h = cfg.h * 32, base = BTOP + h - 3;
   const [ground, g] = canvas(w, h + BTOP);
   const [body, x] = canvas(w, h + BTOP);
   const meta: BuildingMeta = { flags: [], smoke: [], mill: null };
-  drawBuilding({ x, g, civ: CIVS[civId] ?? CIVS.english, color, meta, W: w, H: h, base, age }, type, variant);
+  drawBuilding({ x, g, civ: CIVS[civId] ?? CIVS.english, color, meta, W: w, H: h, base, age, top: BTOP }, type, variant);
   // the cast shadow: the structure's silhouette laid over to the right along the ground
-  const [shadow, sx] = canvas(w + SHADOW_PAD, h + BTOP, 1);
+  const pad = shadowPad(type);
+  const [shadow, sx] = canvas(w + pad, h + BTOP, 1);
   if (!cfg.walkable) {
     sx.save();
     sx.transform(1, 0, -SHADOW_SHEAR, SHADOW_FLAT, SHADOW_SHEAR * base, base * (1 - SHADOW_FLAT));
     sx.drawImage(body, 0, 0, w, h + BTOP);
     sx.restore();
-    sx.globalCompositeOperation = 'source-in'; sx.fillStyle = '#0b0d14'; sx.fillRect(0, 0, w + SHADOW_PAD, h + BTOP);
+    sx.globalCompositeOperation = 'source-in'; sx.fillStyle = '#0b0d14'; sx.fillRect(0, 0, w + pad, h + BTOP);
   }
   g.setTransform(1, 0, 0, 1, 0, 0); g.drawImage(body, 0, 0);
   return { cv: ground, meta, shadow };
 }
 
-/** The shadow a finished building throws on the ground. Draw it at the sprite's origin, SHADOW_PAD wider, before any building. */
+/** The shadow a finished building throws on the ground. Draw it at the sprite's origin, `shadowPad(type)` wider, before any building. */
 export function buildingShadow(type: string, civId: string, variant = '', age = 2): HTMLCanvasElement {
   const key = `bs|${type}|${civId}|${variant}|${age}`;
   let c = cache.get(key);
@@ -814,7 +817,7 @@ export function buildingSprite(type: string, civId: string, color: string, damag
   } else {
     // scorch marks, cracks and holes, clipped to the building's own shape
     const src = buildingSprite(type, civId, color, 0, variant, age);
-    const W = src.width / S, H = src.height / S;
+    const W = src.width / S, H = src.height / S, BTOP = btop(type);
     const [d, x] = canvas(W, H);
     x.drawImage(src, 0, 0, W, H);
     if (!BUILDINGS[type].walkable) {
@@ -860,7 +863,7 @@ export function constructionSprite(type: string, civId: string, color: string, s
   const key = `c|${type}|${civId}|${color}|${stage}|${age}`;
   let c = cache.get(key);
   if (c) return c;
-  const cfg = BUILDINGS[type];
+  const cfg = BUILDINGS[type], BTOP = btop(type);
   const W = cfg.w * 32, H = cfg.h * 32, base = BTOP + H - 3;
   const [cv, x] = canvas(W, H + BTOP);
   const full = buildingSprite(type, civId, color, 0, '', age);

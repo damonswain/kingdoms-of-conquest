@@ -13,7 +13,7 @@ import { UNITS, unitRadius } from '../config/units';
 import { BUILDINGS } from '../config/buildings';
 import { RANK_COLORS, RANK_NAMES } from '../config/veterans';
 import { unitStats, buildingMaxHp } from '../entities/stats';
-import { unitStrip, unitGeom, workFrame, windupTime, WALK0, WALKN, buildingSprite, buildingShadow, buildingMeta, constructionSprite, forgetBuildingAge, nodeSprite, treeSprite, shrubSprite, groundPlant, carrySprite, shadowBlob, shade, BTOP, SHADOW_PAD, TREE_W, TREE_H, TREE_FOOT } from './sprites';
+import { unitStrip, unitGeom, workFrame, windupTime, WALK0, WALKN, buildingSprite, buildingShadow, buildingMeta, constructionSprite, forgetBuildingAge, nodeSprite, treeSprite, shrubSprite, groundPlant, carrySprite, shadowBlob, shade, btop, shadowPad, TREE_W, TREE_H, TREE_FOOT } from './sprites';
 import { hash2 } from '../core/rng';
 
 export const TILE = 32;
@@ -852,7 +852,7 @@ export class Renderer {
     // buildings and units, sorted by their base line; up close, trees are woven in row by row
     const list: { y: number; u?: Unit; b?: Building }[] = [];
     for (const b of s.buildings) {
-      if (b.x + b.w < vx0 - 1 || b.x > vx1 + 1 || b.y + b.h < vy0 - 2 || b.y > vy1 + 3) continue;
+      if (b.x + b.w < vx0 - 1 || b.x > vx1 + 1 || b.y + b.h < vy0 - 2 || b.y > vy1 + 4) continue;
       if (b.owner !== 0 && !(b.seen & 1)) continue;
       // a gate in a north-south wall goes over the wall segment below it, whose stakes reach up into the gate's tile
       const cfgB = BUILDINGS[b.type];
@@ -873,7 +873,8 @@ export class Renderer {
         if (!b || b.progress < 1) continue;
         const cfg = BUILDINGS[b.type];
         if (cfg.wall || cfg.walkable) continue;
-        ctx.drawImage(buildingShadow(b.type, s.players[b.owner].civ, '', s.players[b.owner].age), sx(b.x), sy(b.y) - BTOP * k, (b.w * TILE + SHADOW_PAD) * k, (b.h * TILE + BTOP) * k);
+        const bt = btop(b.type);
+        ctx.drawImage(buildingShadow(b.type, s.players[b.owner].civ, '', s.players[b.owner].age), sx(b.x), sy(b.y) - bt * k, (b.w * TILE + shadowPad(b.type)) * k, (b.h * TILE + bt) * k);
       }
       ctx.globalAlpha = 1;
     }
@@ -1012,7 +1013,8 @@ export class Renderer {
     for (const gh of o.ghost) {
       const cfg = BUILDINGS[gh.type];
       ctx.globalAlpha = 0.6;
-      ctx.drawImage(buildingSprite(gh.type, s.players[0].civ, colors[0], 0, '', s.players[0].age), sx(gh.x), sy(gh.y) - BTOP * k, cfg.w * ts, (cfg.h * TILE + BTOP) * k);
+      const bt = btop(gh.type);
+      ctx.drawImage(buildingSprite(gh.type, s.players[0].civ, colors[0], 0, '', s.players[0].age), sx(gh.x), sy(gh.y) - bt * k, cfg.w * ts, (cfg.h * TILE + bt) * k);
       ctx.globalAlpha = 1;
       ctx.fillStyle = gh.ok ? 'rgba(60,220,80,0.3)' : 'rgba(230,50,40,0.42)'; ctx.fillRect(sx(gh.x), sy(gh.y), cfg.w * ts, cfg.h * ts);
       ctx.strokeStyle = gh.ok ? '#4cff66' : '#ff4a3a'; ctx.lineWidth = 2; ctx.strokeRect(sx(gh.x), sy(gh.y), cfg.w * ts, cfg.h * ts);
@@ -1063,7 +1065,7 @@ export class Renderer {
   private drawBuilding(g: Game, b: Building, o: DrawOpts, sx: (x: number) => number, sy: (y: number) => number, ts: number, now: number, colors: string[]) {
     const ctx = this.ctx, gfx = this.gfx, k = ts / TILE;
     const cfg = BUILDINGS[b.type], civ = g.s.players[b.owner].civ, color = colors[b.owner], age = g.s.players[b.owner].age;
-    const dx = sx(b.x), dy = sy(b.y) - BTOP * k, dw = b.w * ts, dh = (b.h * TILE + BTOP) * k;
+    const BTOP = btop(b.type), dx = sx(b.x), dy = sy(b.y) - BTOP * k, dw = b.w * ts, dh = (b.h * TILE + BTOP) * k;
     const small = ts < 13;
     if (b.progress < 1) {
       // the building goes up in visible stages
@@ -1120,7 +1122,7 @@ export class Renderer {
       }
       if (b.bell && !small) {
         // the bell is ringing: rings of sound spreading from the tower
-        const cx = dx + dw * 0.8, cy = dy + BTOP * k * 0.75;
+        const bm = buildingMeta(b.type, civ, age).bell, cx = bm ? dx + bm[0] * k : dx + dw * 0.8, cy = bm ? dy + bm[1] * k : dy + BTOP * k * 0.75;
         ctx.strokeStyle = '#ffe08a'; ctx.lineWidth = Math.max(1.2, 1.6 * k);
         for (let i = 0; i < 3; i++) { const p = (now * 0.9 + i / 3) % 1; ctx.globalAlpha = (1 - p) * 0.85; ctx.beginPath(); ctx.arc(cx, cy, (4 + p * 15) * k, -2.5, -0.6); ctx.stroke(); ctx.beginPath(); ctx.arc(cx, cy, (4 + p * 15) * k, 0.6, 2.5); ctx.stroke(); }
         ctx.globalAlpha = 1;

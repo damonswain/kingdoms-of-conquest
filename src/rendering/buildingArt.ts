@@ -14,10 +14,14 @@ import {
   masonry, cylinder, footing, merlons, slit, cobbles, planks, beam, roofing, door, windowAt, lancet, crate, barrel, sack, fence, banner,
 } from './materials';
 
-/** Extra pixels above the footprint for roofs, towers and keeps. */
+/** Extra pixels above the footprint for roofs, towers and keeps (the default; see `btop`). */
 export const BTOP = 56;
-export interface BuildingMeta { flags: [number, number, number][]; smoke: [number, number][]; mill: [number, number, number] | null }
-export interface Painter { x: Ctx; g: Ctx; civ: CivCfg; color: string; meta: BuildingMeta; W: number; H: number; base: number; age: number }
+/** Headroom of the buildings that rise higher than the rest: the castle dominates, the fortress is a clear second, the Town Center is the heart of the town. */
+const TOPS: Record<string, number> = { castle: 104, fortress: 80, townCenter: 76 };
+/** Headroom above the footprint of this building type's sprite (logical pixels). */
+export function btop(type: string): number { return TOPS[type] ?? BTOP; }
+export interface BuildingMeta { flags: [number, number, number][]; smoke: [number, number][]; mill: [number, number, number] | null; bell?: [number, number] }
+export interface Painter { x: Ctx; g: Ctx; civ: CivCfg; color: string; meta: BuildingMeta; W: number; H: number; base: number; age: number; top: number }
 
 
 // ------------------------------------------------------------------------------------ volume
@@ -509,14 +513,116 @@ function yard(p: Painter, px: number, py: number, w: number, h: number, col = 'r
   }
   for (let i = 0; i < (w * h) / 26; i++) { g.fillStyle = hash(i, 51) > 0.5 ? 'rgba(80,60,36,0.28)' : 'rgba(196,174,128,0.3)'; g.fillRect(px + 3 + hash(i, 7) * (w - 6), py + 3 + hash(7, i) * (h - 6), 1.6, 1); }
 }
+/** Paving on the ground layer whose edge breaks up into loose setts and earth instead of a straight line. */
+function paving(g: Ctx, px: number, py: number, w: number, h: number, seed: number, col: string) {
+  g.save();
+  g.beginPath();
+  const n = 9, pts: number[] = [];
+  for (let i = 0; i < n; i++) pts.push(px + (w * i) / n, py + hash(seed, i) * 3.5);
+  for (let i = 0; i < n; i++) pts.push(px + w - hash(seed + 1, i) * 3.5, py + (h * i) / n);
+  for (let i = 0; i < n; i++) pts.push(px + w - (w * i) / n, py + h - hash(seed + 2, i) * 3.5);
+  for (let i = 0; i < n; i++) pts.push(px + hash(seed + 3, i) * 3.5, py + h - (h * i) / n);
+  path(g, pts); g.clip();
+  cobbles(g, px - 2, py - 2, w + 4, h + 4, seed, col);
+  g.restore();
+  // stray setts beyond the edge
+  for (let i = 0; i < 18; i++) { const t = hash(seed + i, 7), side = i % 4, ex = side === 0 || side === 2 ? px + t * w : side === 1 ? px + w + 1 + hash(i, seed) * 3 : px - 4 + hash(i, seed) * 3, ey = side === 1 || side === 3 ? py + t * h : side === 0 ? py - 4 + hash(i, seed) * 3 : py + h + 1 + hash(i, seed) * 2; g.fillStyle = shade(col, (hash(i, 9) - 0.5) * 0.3); g.beginPath(); g.roundRect(ex, ey, 3.2, 2.4, 1); g.fill(); }
+}
 const STONE = PAL.stone;
+
+// ------------------------------------------------------------------------------------ strongholds
+/**
+ * A curtain wall running north-south. Like a north-south wall segment, it is seen from above:
+ * its wall-walk between two parapets, and its near end. (The oblique view would shift it to the
+ * right as it runs back, and the castle would no longer fill its footprint.)
+ */
+function vCurtain(p: Painter, x0: number, w: number, yTop: number, yBot: number, h: number, col: string, seed: number) {
+  const { x } = p, t0 = yTop - h, t1 = yBot - h;
+  masonry(x, x0, t1, w, h, col, seed);
+  x.fillStyle = 'rgba(255,255,255,0.08)'; x.fillRect(x0, t1, 1.2, h); x.fillStyle = 'rgba(0,0,0,0.16)'; x.fillRect(x0 + w - 3, t1, 3, h);
+  footing(x, x0, yBot, w, seed);
+  // the walk: flagstones in the shade of its parapets
+  const walk = mix(col, '#6f6a60', 0.35);
+  x.fillStyle = walk; x.fillRect(x0, t0, w, t1 - t0);
+  for (let yy = t0, r = 0; yy < t1; yy += 3.2, r++) for (let xx = x0 + 3.2 + (r % 2) * 2, c = 0; xx < x0 + w - 3.2; xx += 4.4, c++) { x.fillStyle = shade(walk, (hash(seed + r, c) - 0.5) * 0.18); x.fillRect(xx + 0.3, yy + 0.3, Math.min(3.8, x0 + w - 3.5 - xx), 2.6); }
+  x.fillStyle = 'rgba(0,0,0,0.25)'; x.fillRect(x0 + 3.2, t0, 1.3, t1 - t0);
+  x.fillStyle = shade(col, 0.1); x.fillRect(x0, t0, 3.2, t1 - t0); x.fillStyle = mix(col, '#1c1a18', 0.12); x.fillRect(x0 + w - 3.2, t0, 3.2, t1 - t0);
+  for (let my = t0 + 1; my < t1 - 4; my += 7.4) {
+    x.fillStyle = shade(col, 0.12); x.fillRect(x0, my, 3.2, 4.8); x.fillStyle = 'rgba(255,255,255,0.24)'; x.fillRect(x0, my, 3.2, 0.8); x.fillStyle = 'rgba(0,0,0,0.26)'; x.fillRect(x0, my + 4.8, 3.2, 1.2);
+    x.fillStyle = mix(col, '#1c1a18', 0.16); x.fillRect(x0 + w - 3.2, my, 3.2, 4.8); x.fillStyle = 'rgba(0,0,0,0.3)'; x.fillRect(x0 + w - 3.2, my + 4.8, 3.2, 1.2);
+  }
+  x.fillStyle = 'rgba(0,0,0,0.24)'; x.fillRect(x0, t1 - 0.2, w, 1.2);
+  merlons(x, x0, t1, w, shade(col, 0.08), 2, 4.2);
+}
+/** A well with a little roof. */
+function well(x: Ctx, wx: number, wy2: number, roofCol: string) {
+  ell(x, wx, wy2, 5.4, 3, '#8f8b82'); ell(x, wx, wy2 - 0.4, 3.8, 2, '#2f4a66'); masonry(x, wx - 5.4, wy2 - 0.2, 10.8, 3, '#9a968c', 2, 3);
+  line(x, wx - 5, wy2, wx - 5, wy2 - 10, PAL.wood, 1.3); line(x, wx + 5, wy2, wx + 5, wy2 - 10, PAL.wood, 1.3);
+  poly(x, [wx - 7, wy2 - 9.4, wx + 7, wy2 - 9.4, wx + 4.4, wy2 - 13, wx - 4.4, wy2 - 13], roofCol); line(x, wx, wy2 - 9.4, wx, wy2 - 4, '#d8cba6', 0.5);
+}
+interface Hold {
+  /** margin; front and rear tower radius; front and rear tower height; curtain height; side curtain width; how far back the rear curtain stands */
+  m: number; fr: number; rr: number; th: number; rth: number; wallH: number; sw: number; back: number;
+  keep: [number, number, number]; gate: [number, number, number]; round: boolean; seed: number; turrets?: boolean;
+}
+/**
+ * A stronghold that fills its footprint: a rear curtain between two towers, side curtains running
+ * forward, a tall keep standing in an open court, then the front curtain with its gatehouse
+ * between the two great front towers.
+ */
+function stronghold(p: Painter, o: Hold) {
+  const { x, g, W, base, color } = p, rs = p.civ.style.roofShape;
+  const wall = rs === 'turf' ? '#9a9388' : rs === 'pointed' ? '#b4ad9d' : STONE, dark = mix(wall, '#1c1a18', 0.1), keepCol = mix(wall, '#d9d3c3', 0.3);
+  const L = look(p, true), seed = o.seed;
+  const ov = o.round ? 3 : 2.5, lx = o.m + o.fr + 1.5, rx = W - lx, lrx = o.m + o.rr + ov, rrx = W - lrx, backY = base - o.back;
+  const tower = (cx: number, yb: number, r: number, h: number, col: string, rear: boolean, sd: number) => {
+    if (o.round) { roundTower(p, cx, yb, r, h, col, { roof: rear, seed: sd, slits: rear ? 1 : 2, cross: !rear, flag: 1 }); return; }
+    const dd = r * 0.8, b: Blk = { x: cx - r, y: yb, w: 2 * r - KX * dd, d: dd, h };
+    stoneBlock(p, b, col, { roof: rear ? 'pyr' : 'cren', seed: sd, slits: rear ? 1 : 2, sideSlits: 0, flag: 1 });
+  };
+  // the court: paving with trodden earth showing through, and a soft edge
+  { g.save(); g.beginPath(); g.rect(lx - o.sw / 2, backY - 6, rx - lx + o.sw, base - backY + 6); g.clip(); cobbles(g, lx - o.sw / 2, backY - 6, rx - lx + o.sw, base - backY + 6, seed, '#a09886'); g.restore();
+    for (let i = 0; i < 18; i++) { const cx = lx + hash(seed + i, 3) * (rx - lx), cy = backY + hash(i, seed + 4) * (base - backY); g.fillStyle = 'rgba(120,96,62,0.35)'; g.beginPath(); g.ellipse(cx, cy, 4 + hash(i, 5) * 7, 2 + hash(i, 6) * 3, 0, 0, 6.3); g.fill(); } }
+  // the rear curtain and its towers
+  stoneBlock(p, { x: lrx, y: backY, w: rrx - lrx - KX * 7, d: 7, h: o.wallH + 3 }, dark, { seed: seed + 1, sideSlits: 0 });
+  tower(lrx, backY + 3, o.rr, o.rth, dark, true, seed + 2);
+  tower(rrx, backY + 3, o.rr, o.rth, dark, true, seed + 3);
+  // the side curtains
+  vCurtain(p, lx - o.sw / 2, o.sw, backY + 6, base - 4, o.wallH, wall, seed + 5);
+  vCurtain(p, rx - o.sw / 2, o.sw, backY + 6, base - 4, o.wallH, mix(wall, '#1c1a18', 0.05), seed + 6);
+  // the keep
+  const [kw, kd, kh] = o.keep, kb: Blk = { x: Math.round(W * 0.46 - (kw + KX * kd) / 2), y: backY + 12 + KY * kd, w: kw, d: kd, h: kh };
+  const turret = (u: number, d: number) => { const [cx, cy] = pr(kb, u, d, kb.h); roundTower(p, cx, cy + 3, Math.max(4.5, kw * 0.1), 15 + kw * 0.12, mix(keepCol, '#ffffff', 0.06), { roof: true, seed: seed + u + d, slits: 1 }); };
+  stoneBlock(p, kb, keepCol, { seed: seed + 7, slits: 0, sideSlits: 2, flag: 2, roof: o.turrets ? 'cren' : 'pyr' });
+  if (o.turrets) { turret(3, kd - 3); turret(kw - 3, kd - 3); }
+  const nl = kw > 40 ? 3 : 2;
+  for (let i = 0; i < nl; i++) { const f = (i + 0.5) / nl; lancet(x, kb.x + kb.w * f, kb.y - kh * 0.36, 4, 10.5, '#27313b'); lancet(x, kb.x + kb.w * f, kb.y - kh * 0.66, 3.4, 8, '#27313b'); }
+  slit(x, kb.x + kb.w / 2, kb.y - kh * 0.16, 6, true);
+  banner(x, kb.x + 6.5, kb.y - kh + 6, 6.5, 13, color); banner(x, kb.x + kb.w - 6.5, kb.y - kh + 6, 6.5, 13, color);
+  if (o.turrets) { turret(3, 3); turret(kw - 3, 3); }
+  // the court before the keep: a well, a cart and stores
+  well(x, lx + o.sw / 2 + 8, kb.y + 2, L.roof === 'thatch' ? PAL.thatch : L.roofCol);
+  barrel(x, rx - o.sw / 2 - 6, kb.y + 1, 2.4, 5.4); barrel(x, rx - o.sw / 2 - 11, kb.y + 3, 2.4, 5.4); sack(x, kb.x + kb.w + KX * kd - 2, kb.y - 6);
+  // the front curtain, its gatehouse and the great front towers
+  const fcw = rx - lx - KX * 6;
+  stoneBlock(p, { x: lx, y: base - 1, w: fcw, d: 6, h: o.wallH }, wall, { seed: seed + 8, sideSlits: 0 });
+  for (const f of [0.17, 0.83]) { slit(x, lx + fcw * f, base - o.wallH * 0.55, 6, true); banner(x, lx + fcw * (f < 0.5 ? 0.3 : 0.7), base - o.wallH + 3, 5.2, 9, color); }
+  const [gw, gd, gh] = o.gate, gb: Blk = { x: (W - gw - KX * gd) / 2, y: base + 1, w: gw, d: gd, h: gh };
+  stoneBlock(p, gb, mix(wall, '#d9d3c3', 0.14), { seed: seed + 9, sideSlits: 1 });
+  gateway(x, gb.x + gb.w / 2, gb.y, gw * 0.44, gh * 0.58);
+  slit(x, gb.x + 5.5, gb.y - gh * 0.78, 5.5, true); slit(x, gb.x + gb.w - 5.5, gb.y - gh * 0.78, 5.5, true);
+  banner(x, gb.x + gb.w / 2, gb.y - gh + 3, 7, 10, color);
+  tower(lx, base - 1, o.fr, o.th, wall, false, seed + 10);
+  tower(rx, base - 1, o.fr, o.th, wall, false, seed + 11);
+  if (o.round) ivy(x, lx - o.fr + 1, base - 2, 18, seed);
+}
 
 // ------------------------------------------------------------------------------------ the buildings
 /** variant: for walls, 'h' (running east-west), 'v' (north-south) or 'x' (corner or junction). */
 export function drawBuilding(p: Painter, type: string, variant = 'h') {
   const { x, g, civ, color, W, H, base, meta } = p;
   const st = civ.style;
-  const top = BTOP;
+  const top = p.top;
   const turf = st.roofShape === 'turf';
   const stoneCol = turf ? '#9a9388' : st.roofShape === 'pointed' ? '#b4ad9d' : STONE;
   switch (type) {
@@ -750,87 +856,42 @@ export function drawBuilding(p: Painter, type: string, variant = 'h') {
       logPile(x, W - 16, base + 1, 2);
       break;
     }
-    case 'fortress': {
-      // a square stronghold: curtain walls round a court, roofed rear towers, a keep, and a
-      // gatehouse between two front towers
-      const wall = stoneCol, keep = mix(stoneCol, '#d6d0c0', 0.3), ox = 3, oy = base;
-      const B = (u: number, d: number, w: number, dd: number, h: number) => blk(ox, oy, u, d, w, dd, h);
-      { const c = B(0, 0, 0, 0, 0); g.save(); path(g, pts3(c, [[2, 2, 0], [60, 2, 0], [60, 46, 0], [2, 46, 0]])); g.clip(); cobbles(g, 0, 0, W, base + 4, 3); g.restore(); }
-      stoneBlock(p, B(6, 42, 50, 6, 22), mix(wall, '#1c1a18', 0.1), { seed: 21 });
-      stoneBlock(p, B(-1, 40, 12, 11, 34), mix(wall, '#1c1a18', 0.06), { roof: 'pyr', seed: 5 });
-      stoneBlock(p, B(49.5, 40, 12, 11, 34), mix(wall, '#1c1a18', 0.06), { roof: 'pyr', seed: 6 });
-      stoneBlock(p, B(0, 6, 6, 36, 22), wall, { seed: 22, sideSlits: 0 });
-      const kb = B(17, 20, 28, 18, 52);
-      stoneBlock(p, kb, keep, { seed: 9, sideSlits: 1, flag: 2 });
-      for (const f of [0.28, 0.72]) lancet(x, kb.x + kb.w * f, kb.y - 26, 3.6, 9, '#27313b');
-      slit(x, kb.x + kb.w / 2, kb.y - 12, 7, true);
-      banner(x, kb.x + kb.w / 2, kb.y - kb.h + 6, 7, 11, color);
-      stoneBlock(p, { x: kb.x + 19 + KX * 10, y: kb.y - KY * 10 - kb.h, w: 8, d: 7, h: 12 }, mix(keep, '#ffffff', 0.08), { roof: 'pyr', seed: 12 });
-      stoneBlock(p, B(56, 6, 6, 36, 22), wall, { seed: 23, sideSlits: 2, ivy: 12 });
-      stoneBlock(p, B(6, 0, 50, 6, 17), wall, { seed: 24 });
-      const gb = B(19, -3, 24, 10, 30);
-      stoneBlock(p, gb, mix(wall, '#d6d0c0', 0.14), { seed: 27 });
-      gateway(x, gb.x + gb.w / 2, gb.y, 13, 20);
-      banner(x, gb.x + gb.w / 2, gb.y - 28, 6, 8, color);
-      stoneBlock(p, B(-2, -2, 13, 12, 40), wall, { seed: 15, slits: 2, flag: 1 });
-      stoneBlock(p, B(51, -2, 13, 12, 40), wall, { seed: 16, slits: 2, flag: 1 });
+    case 'fortress':
+      // a square stronghold: square towers, a keep, and a gatehouse
+      stronghold(p, { m: 1, fr: 9, rr: 8, th: 50, rth: 46, wallH: 22, sw: 12, back: 66, keep: [30, 20, 64], gate: [26, 12, 34], round: false, seed: 21 });
       break;
-    }
-    case 'castle': {
-      // a walled court: rear curtain and roofed towers, side curtains running back, a hall
-      // along the inner face of the west wall, the keep, then the low front curtain with its
-      // gatehouse between two great round towers
-      const wall = stoneCol, keep = mix(stoneCol, '#d9d3c3', 0.3), dark = mix(wall, '#1c1a18', 0.1), ox = 3, oy = base;
-      const B = (u: number, d: number, w: number, dd: number, h: number) => blk(ox, oy, u, d, w, dd, h);
-      { const c = blk(ox, oy, 0, 0, 0, 0, 0); g.save(); path(g, pts3(c, [[2, 2, 0], [86, 2, 0], [86, 64, 0], [2, 64, 0]])); g.clip(); cobbles(g, 0, 0, W, base + 4, 5); g.restore(); }
-      stoneBlock(p, B(8, 60, 72, 7, 26), dark, { seed: 31 });
-      { const [cx, cy] = pr(B(0, 0, 0, 0, 0), 5, 63, 0); roundTower(p, cx, cy, 9.5, 44, dark, { roof: true, seed: 3, flag: 1 }); }
-      { const [cx, cy] = pr(B(0, 0, 0, 0, 0), 79.5, 63, 0); roundTower(p, cx, cy, 9.5, 44, dark, { roof: true, seed: 4, flag: 1 }); }
-      stoneBlock(p, B(0, 8, 7, 54, 26), mix(wall, '#1c1a18', 0.05), { seed: 32, sideSlits: 0 });
-      house(p, B(8, 26, 15, 32, 15), { roof: 'gd', L: look(p, true), door: 6, win: 0, sideWin: 2, seed: 33 });
-      const kb = B(27, 32, 36, 24, 56);
-      stoneBlock(p, kb, keep, { seed: 7, slits: 0, sideSlits: 2, flag: 2 });
-      for (const f of [0.22, 0.5, 0.78]) lancet(x, kb.x + kb.w * f, kb.y - 26, 4, 10.5, '#27313b');
-      for (const f of [0.34, 0.66]) slit(x, kb.x + kb.w * f, kb.y - 42, 7, true);
-      banner(x, kb.x + 7, kb.y - kb.h + 5, 6.5, 11, color); banner(x, kb.x + kb.w - 7, kb.y - kb.h + 5, 6.5, 11, color);
-      { const [cx, cy] = pr(kb, kb.w - 5, kb.d - 5, kb.h); roundTower(p, cx, cy + 2, 5.5, 16, mix(keep, '#ffffff', 0.08), { roof: true, seed: 10, slits: 1 }); }
-      stoneBlock(p, B(81, 8, 7, 54, 26), mix(wall, '#1c1a18', 0.05), { seed: 34, sideSlits: 3, ivy: 18 });
-      stoneBlock(p, B(8, 0, 72, 7, 19), wall, { seed: 33 });
-      const gb = B(29, -4, 30, 13, 36);
-      stoneBlock(p, gb, mix(wall, '#d9d3c3', 0.14), { seed: 37, sideSlits: 1 });
-      gateway(x, gb.x + gb.w / 2, gb.y, 15, 23);
-      slit(x, gb.x + 6, gb.y - 28, 6, true); slit(x, gb.x + gb.w - 6, gb.y - 28, 6, true);
-      banner(x, gb.x + gb.w / 2, gb.y - 34, 7, 9.5, color);
-      { const [cx, cy] = pr(B(0, 0, 0, 0, 0), 4, 3, 0); roundTower(p, cx, cy, 12.5, 50, wall, { seed: 44, slits: 2, cross: true, flag: 1 }); ivy(x, cx - 11, cy - 2, 16, 4); }
-      { const [cx, cy] = pr(B(0, 0, 0, 0, 0), 84, 3, 0); roundTower(p, cx, cy, 12.5, 50, wall, { seed: 45, slits: 2, cross: true, flag: 1 }); }
+    case 'castle':
+      // the greatest building: round towers at the four corners, the keep rising high over the court
+      stronghold(p, { m: 1, fr: 13, rr: 11, th: 72, rth: 66, wallH: 30, sw: 15, back: 92, keep: [44, 26, 96], gate: [34, 16, 48], round: true, seed: 31, turrets: true });
       break;
-    }
     case 'townCenter': {
-      // a great hall across the back with an outbuilding beside it, a gabled entrance wing
-      // running forward from the hall, and the bell tower (timber in the Dark Age)
-      const ox = 3, oy = base, L = look(p, true), Lm = look(p);
-      const B = (u: number, d: number, w: number, dd: number, h: number) => blk(ox, oy, u, d, w, dd, h);
-      yard(p, 2, base - 46, W - 4, 48, 'rgba(128,100,64,0.5)');
-      if (p.age > 0) { const c = B(0, 0, 0, 0, 0); g.save(); path(g, pts3(c, [[14, -6, 0], [70, -6, 0], [70, 8, 0], [14, 8, 0]])); g.clip(); cobbles(g, 0, base - 30, W, 40, 13, '#a59c88'); g.restore(); }
-      const hall = B(6, 44, 70, 30, 24);
+      // the heart of the town: a great hall across the back of the plot, a storehouse forward on
+      // the left, the gabled entrance wing running from the hall to the square, and the bell
+      // tower, the tallest thing in town after the castle (timber in the Dark Age)
+      const L = look(p, true), Lm = look(p);
+      yard(p, 2, base - 50, W - 4, 52);
+      if (p.age > 0) paving(g, 22, base - 12, 64, 14, 13, '#a59c88');
+      const hall: Blk = { x: 5, y: base - 56, w: 80, d: 30, h: 26 };
       const hr = house(p, hall, { roof: 'gx', L, win: 5, door: 0, sideWin: 2, seed: 3 });
-      chimney(p, hall, 'gx', hr, 12, 20, 8); chimney(p, hall, 'gx', hr, 56, 20, 8);
-      house(p, B(0, 20, 20, 22, 14), { roof: p.age === 0 ? 'hip' : 'gx', L: Lm, door: 6, doorAt: 0.45, win: 0, seed: 9 });
-      woodpile(x, ...pr(B(0, 0, 0, 0, 0), 1, 16, 0), 14);
+      chimney(p, hall, 'gx', hr, 12, 20, 8); chimney(p, hall, 'gx', hr, 64, 20, 8);
+      const store: Blk = { x: 2, y: base - 20, w: 24, d: 26, h: 15 };
+      house(p, store, { roof: p.age === 0 ? 'hip' : 'gx', L: Lm, door: 6, doorAt: 0.45, win: 0, seed: 9 });
       // the bell tower
-      const tb = B(80, 22, 19, 17, p.age === 0 ? 58 : 74);
+      const tb: Blk = { x: 96, y: base - 26, w: 19, d: 14, h: p.age === 0 ? 74 : p.age === 1 ? 92 : 100 };
       if (p.age === 0) house(p, tb, { roof: 'pyr', L: { ...L, wall: L.turf ? 'logs' : 'frame', col: L.turf ? L.col : '#a08a66', plinth: 0.15 }, door: 6, win: 0, sideWin: 0, seed: 17 });
-      else stoneBlock(p, tb, L.turf ? '#93806a' : L.stone, { roof: 'pyr', flag: 2, seed: 17, slits: 0, sideSlits: 1, ivy: p.age === 2 ? 22 : 0 });
-      { const cx = tb.x + tb.w / 2, ty = tb.y - tb.h; x.fillStyle = '#1d1a17'; x.beginPath(); x.arc(cx, ty + 12, 4, Math.PI, 0); x.fill(); x.fillRect(cx - 4, ty + 12, 8, 5); circ(x, cx, ty + 12.5, 2.2, '#d9b45a'); x.fillStyle = '#b08a34'; x.fillRect(cx - 2.6, ty + 14, 5.2, 1); if (p.age > 0) { banner(x, cx, ty + 24, 7, 12, color); door(x, cx, tb.y, 6.5, 10.5, true, true); } else { const q = pr(tb, tb.w / 2, tb.d / 2, tb.h + riseFor(tb, 'pyr', L, L.roof)); meta.flags.push([q[0], q[1], 2]); } }
+      else stoneBlock(p, tb, L.turf ? '#93806a' : L.stone, { roof: 'pyr', flag: 2, seed: 17, slits: 2, sideSlits: 2, ivy: p.age === 2 ? 26 : 0 });
+      { const cx = tb.x + tb.w / 2, ty = tb.y - tb.h; x.fillStyle = '#1d1a17'; x.beginPath(); x.arc(cx, ty + 13, 4.4, Math.PI, 0); x.fill(); x.fillRect(cx - 4.4, ty + 13, 8.8, 6); circ(x, cx, ty + 13.5, 2.4, '#d9b45a'); x.fillStyle = '#b08a34'; x.fillRect(cx - 2.8, ty + 15.2, 5.6, 1.1);
+        meta.bell = [cx, ty + 14];
+        if (p.age > 0) { banner(x, cx, ty + 28, 7.5, 13, color); door(x, cx, tb.y, 7, 11.5, true, true); } else { const q = pr(tb, tb.w / 2, tb.d / 2, tb.h + riseFor(tb, 'pyr', L, L.roof)); meta.flags.push([q[0], q[1], 2]); } }
       // the entrance wing, gable to the front, with steps and banners
-      const wing = B(24, 2, 34, 44, 24);
-      house(p, wing, { roof: 'gd', L, door: 11, doorH: 15, win: 2, sideWin: 2, seed: 23 });
-      banner(x, wing.x + 5, wing.y - wing.h + 4, 4.6, 8, color); banner(x, wing.x + wing.w - 5, wing.y - wing.h + 4, 4.6, 8, color);
-      box(p, B(0, 0, 0, 0, 0), 24 + 17 - 9, -6, 0, 18, 4, 2.2, '#9a958a'); box(p, B(0, 0, 0, 0, 0), 24 + 17 - 7.5, -3.5, 0, 15, 2, 3.2, '#a39e93');
+      const wing: Blk = { x: 30, y: base - 1, w: 36, d: 62, h: 25 };
+      house(p, wing, { roof: 'gd', L, door: 11, doorH: 15, win: 2, sideWin: 3, seed: 23 });
+      banner(x, wing.x + 5, wing.y - wing.h + 4, 4.6, 8.5, color); banner(x, wing.x + wing.w - 5, wing.y - wing.h + 4, 4.6, 8.5, color);
+      box(p, wing, wing.w / 2 - 9, -5, 0, 18, 4, 2.2, '#9a958a'); box(p, wing, wing.w / 2 - 7.5, -2.6, 0, 15, 2, 3.2, '#a39e93');
       // a well, a cart and goods in the yard
-      { const [wx, wy2] = pr(B(0, 0, 0, 0, 0), 70, 4, 0); ell(x, wx, wy2, 5.4, 3, '#8f8b82'); ell(x, wx, wy2 - 0.4, 3.8, 2, '#2f4a66'); masonry(x, wx - 5.4, wy2 - 0.2, 10.8, 3, '#9a968c', 2, 3); line(x, wx - 5, wy2, wx - 5, wy2 - 10, PAL.wood, 1.3); line(x, wx + 5, wy2, wx + 5, wy2 - 10, PAL.wood, 1.3); poly(x, [wx - 7, wy2 - 9.4, wx + 7, wy2 - 9.4, wx + 4.4, wy2 - 13, wx - 4.4, wy2 - 13], L.roof === 'thatch' ? PAL.thatch : L.roofCol); line(x, wx, wy2 - 9.4, wx, wy2 - 4, '#d8cba6', 0.5); }
-      cart(x, 17, base + 1, p.age === 0 ? 'hay' : 'sacks');
-      crate(x, W - 30, base + 2, 5); barrel(x, W - 21, base + 2); sack(x, W - 13, base + 2); barrel(x, 62, base + 1.2, 2.4, 5.4);
+      well(x, 84, base - 4, L.roof === 'thatch' ? PAL.thatch : L.roofCol);
+      cart(x, 15, base + 1, p.age === 0 ? 'hay' : 'sacks');
+      crate(x, W - 24, base + 2, 5); barrel(x, W - 14, base + 2); sack(x, W - 7, base + 2); barrel(x, 74, base + 1.2, 2.4, 5.4);
       break;
     }
     case 'house': {
