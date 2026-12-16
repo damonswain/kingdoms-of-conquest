@@ -25,7 +25,7 @@ import { saveGame, loadGame, listSaves, deleteSave, exportSave, importSave } fro
 import { esc, fmtTime, unitIcon, costHtml } from './hud';
 import { kingdomHtml, kingdomRefresh, kingdomClick, kingdomChange, interfaceHtml, graphicsHtml, audioHtml, uiChange, resetInterface, hotkeysHtml, hotkeyChange, hotkeyClick, newHotkeyView } from './panels';
 import { ACTION_MAP, activeContexts } from './actions';
-import { unitAtlas, unitPortrait, buildingSprite, constructionSprite, treeSprite, nodeSprite } from '../rendering/sprites';
+import { unitStrip, STRIPS, WORK, unitPortrait, buildingSprite, constructionSprite, treeSprite, nodeSprite } from '../rendering/sprites';
 import { keysFor, comboLabel, KEY_CTXS } from './keybinds';
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -482,9 +482,9 @@ export class Menus {
     if (!g) return;
     const col = g.human.color, foe = g.s.players[1]?.color ?? '#2f62c9';
     const img = (c: HTMLCanvasElement, h: number) => `<img src="${c.toDataURL()}" style="height:${h}px;background:#5f8f48;margin:2px;border-radius:3px">`;
-    let h = '<h4>Units — every frame (idle, walk ×4, wind-up, strike, recover, fallen, breathing), Standard then Gold</h4>';
-    for (const t of Object.keys(UNITS)) h += `<div><b>${UNITS[t].name}</b><br>${img(unitAtlas(t, col, 0), 92)}${UNITS[t].military ? img(unitAtlas(t, foe, 3), 92) : ''}</div>`;
-    h += '<h4>Villager at work</h4>' + ['hatchet', 'pick', 'hoe', 'hammer', 'basket', 'huntspear'].map((tool) => img(unitAtlas('villager', col, 0, tool), 92)).join('');
+    let h = '<h4>Units — strips: base (idle, breathing, walk ×8), attack (guard, wind-up, strike, follow-through, recover), death (hit, knees go, falling, impact, lying); Standard, then Gold</h4>';
+    for (const t of Object.keys(UNITS)) h += `<div><b>${UNITS[t].name}</b><br>${['base', 'attack', 'death'].map((st) => img(unitStrip(t, col, 0, st), 64)).join('')}${UNITS[t].military ? '<br>' + ['base', 'attack', 'death'].map((st) => img(unitStrip(t, foe, 3, st), 64)).join('') : ''}</div>`;
+    h += '<h4>Villager at work (chop, mine, farm, build, gather), then hunting</h4>' + STRIPS.filter((st) => st in WORK).map((st) => img(unitStrip('villager', col, 0, st), 64)).join('<br>') + '<br>' + img(unitStrip('villager', col, 0, 'base', 'huntspear'), 64) + img(unitStrip('villager', col, 0, 'attack', 'huntspear'), 64);
     h += '<h4>Ranks side by side</h4>' + ['swordsman', 'archer', 'knight', 'spearman', 'monk'].map((t) => [0, 1, 2, 3].map((r) => img(unitPortrait(t, col, r), 80)).join('')).join('<br>');
     h += '<h4>Buildings by civilization (sound, battered, ruined, construction stages)</h4>';
     for (const civ of CIV_IDS) { h += `<div><b>${CIVS[civ].name}</b><br>`; for (const t of Object.keys(BUILDINGS)) h += img(buildingSprite(t, civ, CIVS[civ].color), BUILDINGS[t].wall ? 60 : 110); h += '</div>'; }
