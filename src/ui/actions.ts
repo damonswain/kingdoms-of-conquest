@@ -331,6 +331,9 @@ def({ id: 'cam.selection', name: 'Center camera on selected units', group: 'Came
   run: (app) => { const g = G(app); const u = app.selUnits()[0]; if (u) app.centerOn(u.x, u.y); else { const b = g.buildings.get(app.sel[0]); if (b) app.centerOn(b.x + b.w / 2, b.y + b.h / 2); } } });
 def({ id: 'cam.townCenter', name: 'Center camera on Town Center', group: 'Camera and interface', ctx: CAM, keys: { camera: 'Home' },
   run: (app) => { const b = G(app).s.buildings.find((x) => x.owner === 0 && x.type === 'townCenter'); if (b) app.centerOn(b.x + b.w / 2, b.y + b.h / 2); else app.note('You have no Town Center.', 'info'); } });
+def({ id: 'cam.lastAttack', name: 'Jump to the last attack', desc: 'Centre the camera where your units or buildings were last attacked.', group: 'Camera and interface', ctx: CAM, keys: { camera: 'J' },
+  check: (app) => (G(app).alarm ? '' : 'You have not been attacked yet.'),
+  run: (app) => { const a = G(app).alarm; if (!a) return; app.centerOn(a.x, a.y); const ago = Math.round(G(app).s.time - a.t); app.note(`Last attack${G(app).s.players[a.by] ? ` by ${G(app).s.players[a.by].name}` : ''}, ${ago < 5 ? 'just now' : `${ago} s ago`}.`, 'info'); } });
 def({ id: 'cam.zoomIn', name: 'Zoom in', group: 'Camera and interface', ctx: CAM, keys: { camera: ']' }, run: (app) => app.zoomBy(1.2) });
 def({ id: 'cam.zoomOut', name: 'Zoom out', group: 'Camera and interface', ctx: CAM, keys: { camera: '[' }, run: (app) => app.zoomBy(1 / 1.2) });
 def({ id: 'ui.toggleHud', name: 'Toggle HUD', desc: 'Hide or show the bottom panels.', group: 'Camera and interface', ctx: CAM, keys: { camera: 'Tab' }, minimal: true, run: (app) => app.toggleHud() });

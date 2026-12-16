@@ -560,7 +560,9 @@ export class Hud {
     $('cmd').innerHTML = strip + `<div class="cgrid">` + shown.map((x, i) => {
       const key = x.run ? '' : this.keyOf(x.id);
       const pic = x.img ? `<img src="${x.img}">` : `<i>${x.glyph ?? '•'}</i>`;
-      return `<button class="cb${x.why ? ' dis' : ''}${x.active ? ' act' : ''}" data-i="${i}" data-tip="1">${pic}<span>${esc(x.label)}</span>${key ? `<kbd>${esc(key)}</kbd>` : ''}</button>`;
+      // a long name gets two lines and a slightly smaller picture (or, as one long word, smaller letters) rather than being cut off
+      const fit = x.label.length <= 9 ? '' : x.label.includes(' ') ? ' two' : ' tight';
+      return `<button class="cb${x.why ? ' dis' : ''}${x.active ? ' act' : ''}${fit}" data-i="${i}" data-tip="1">${pic}<span>${esc(x.label)}</span>${key ? `<kbd>${esc(key)}</kbd>` : ''}</button>`;
     }).join('') + '</div>';
   }
 }

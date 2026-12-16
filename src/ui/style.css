@@ -106,6 +106,9 @@ body.nomini #miniwrap { display: none; }
 .cb img { width: calc(32px * var(--s)); height: calc(32px * var(--s)); object-fit: contain; pointer-events: none; }
 .cb i { font-style: normal; font-size: calc(21px * var(--s)); line-height: calc(30px * var(--s)); color: #f3dfa6; pointer-events: none; }
 .cb span { pointer-events: none; text-align: center; white-space: nowrap; overflow: hidden; max-width: 100%; text-overflow: ellipsis; }
+.cb.two span { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1; }
+.cb.tight span { font-size: calc(8.3px * var(--s)); letter-spacing: -0.2px; }
+.cb.two img { width: calc(27px * var(--s)); height: calc(27px * var(--s)); } .cb.two i { font-size: calc(18px * var(--s)); line-height: calc(25px * var(--s)); }
 .cb kbd { position: absolute; top: 1px; right: 1px; font-size: 9px; padding: 0 3px; pointer-events: none; }
 body.compact .cgrid { grid-template-columns: repeat(auto-fill, minmax(calc(40px * var(--s)), 1fr)); grid-auto-rows: calc(40px * var(--s)); } body.compact .cb span { display: none; }
 body.compact #info { width: calc(270px * var(--s)); }
@@ -121,6 +124,7 @@ body:not(.ingame) #modal { background: radial-gradient(circle at 50% 30%, #4a3a2
 .wtitle { display: flex; justify-content: space-between; align-items: center; background: linear-gradient(#5a3f24, #3b2a1c); color: var(--gold); font-size: 18px; font-weight: bold; letter-spacing: 1px; padding: 6px 14px; border-radius: 4px 4px 0 0; }
 .wtitle .x { background: none; border: 0; color: var(--parch); font-size: 16px; cursor: pointer; }
 .wbody { padding: 10px 16px; overflow-y: auto; user-select: text; -webkit-user-select: text; }
+.wbody .badfield { outline: 2px solid #c22; outline-offset: 1px; background: #ffe2dc; }
 .wbody .dim { color: #6b5a40; } .wbody .err { color: #a11; font-weight: bold; } .wbody .good { color: #1a6a22; } .wbody .bad { color: #a11; }
 .wbody h4 { margin: 12px 0 4px; color: #5a3a12; border-bottom: 1px solid #c9b78a; } .wbody h5 { margin: 10px 0 2px; color: #5a3a12; font-size: 13px; }
 .wbody .c-food { color: #a5301f; } .wbody .c-wood { color: #7a5020; } .wbody .c-gold { color: #8a6a00; } .wbody .c-stone { color: #555a60; }

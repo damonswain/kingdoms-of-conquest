@@ -7,6 +7,7 @@ import { CIVS, CIV_IDS, PLAYER_COLORS } from './civilizations';
 import { PERSONALITIES } from './aiPersonalities';
 import { DIFFICULTIES } from './aiDifficulty';
 import type { Res } from '../core/types';
+import { BUILDINGS } from './buildings';
 
 export interface RetreatSettings {
   enabled: boolean;
@@ -137,45 +138,60 @@ export function applyPreset(current: GameSettings, id: string): GameSettings {
 }
 
 /** Returns a list of human-readable problems; empty = valid. Also clamps obvious ranges. */
-export function validateSettings(s: GameSettings): string[] {
-  const err: string[] = [];
-  const num = (v: unknown, lo: number, hi: number, label: string) => {
-    if (typeof v !== 'number' || !isFinite(v) || v < lo || v > hi) err.push(`${label} must be between ${lo} and ${hi}.`);
+/** A problem with the settings: a readable message and, when it concerns one field, that field's path (e.g. `startRes.food`). */
+export interface SettingsProblem { msg: string; path?: string }
+
+const SPEED_LABELS: Record<string, string> = {
+  gatherSpeed: 'Gathering speed', buildSpeed: 'Construction speed', trainSpeed: 'Training speed', researchSpeed: 'Research speed',
+  healthMult: 'Global health', damageMult: 'Global damage', moveSpeedMult: 'Movement speed', attackSpeedMult: 'Attack speed',
+};
+const REGEN_LABELS: Record<string, string> = { trees: 'Tree regrowth', gold: 'Gold regeneration', stone: 'Stone regeneration', animals: 'Animal respawn', berries: 'Berry regrowth' };
+const RANKS = ['Standard', 'Bronze', 'Silver', 'Gold'];
+const bname = (k: string) => BUILDINGS[k]?.name ?? k;
+
+/** Every problem with the settings, with readable labels and the path of the field at fault. */
+export function settingsProblems(s: GameSettings): SettingsProblem[] {
+  const err: SettingsProblem[] = [];
+  const num = (v: unknown, lo: number, hi: number, label: string, path: string) => {
+    if (typeof v !== 'number' || !isFinite(v) || v < lo || v > hi) err.push({ msg: `${label} must be between ${lo} and ${hi}.`, path });
   };
-  if (s.players.length < 1 || s.players.length > 4) err.push('A match needs 1 to 4 players.');
+  if (s.players.length < 1 || s.players.length > 4) err.push({ msg: 'A match needs 1 to 4 players.' });
   s.players.forEach((p, i) => {
-    if (!CIV_IDS.includes(p.civ)) err.push(`Player ${i + 1} has an unknown civilization.`);
-    if (i > 0 && !PERSONALITIES[p.personality]) err.push(`Player ${i + 1} has an unknown AI personality.`);
-    if (i > 0 && !DIFFICULTIES[p.difficulty]) err.push(`Player ${i + 1} has an unknown difficulty.`);
+    if (!CIV_IDS.includes(p.civ)) err.push({ msg: `Player ${i + 1} has an unknown civilization.`, path: `p${i}.civ` });
+    if (i > 0 && !PERSONALITIES[p.personality]) err.push({ msg: `Player ${i + 1} has an unknown AI personality.`, path: `p${i}.personality` });
+    if (i > 0 && !DIFFICULTIES[p.difficulty]) err.push({ msg: `Player ${i + 1} has an unknown difficulty.`, path: `p${i}.difficulty` });
   });
   const colors = new Set(s.players.map((p) => p.color.toLowerCase()));
-  if (colors.size !== s.players.length) err.push('Every player needs a different colour.');
-  for (const r of ['food', 'wood', 'gold', 'stone'] as Res[]) num(s.startRes[r], 0, 1e6, `Starting ${r}`);
-  num(s.startVillagers, 1, 200, 'Starting villagers');
-  num(s.startAge, 0, 2, 'Starting age');
-  for (const k of ['gatherSpeed', 'buildSpeed', 'trainSpeed', 'researchSpeed', 'healthMult', 'damageMult', 'moveSpeedMult', 'attackSpeedMult'] as const) num(s[k], 0.1, 20, k);
-  num(s.aiAggression, 0, 3, 'AI aggression');
-  num(s.maxPursuit, 1, 100, 'Pursuit distance');
-  num(s.aiResourceBonus, 0.25, 5, 'AI resource bonus');
+  if (colors.size !== s.players.length) err.push({ msg: 'Every player needs a different colour.' });
+  for (const r of ['food', 'wood', 'gold', 'stone'] as Res[]) num(s.startRes[r], 0, 1e6, `Starting ${r}`, `startRes.${r}`);
+  num(s.startVillagers, 1, 200, 'Starting villagers', 'startVillagers');
+  num(s.startAge, 0, 2, 'Starting age', 'startAge');
+  for (const k of ['gatherSpeed', 'buildSpeed', 'trainSpeed', 'researchSpeed', 'healthMult', 'damageMult', 'moveSpeedMult', 'attackSpeedMult'] as const) num(s[k], 0.1, 20, SPEED_LABELS[k], k);
+  num(s.aiAggression, 0, 3, 'AI aggression', 'aiAggression');
+  num(s.maxPursuit, 1, 100, 'Pursuit distance', 'maxPursuit');
+  num(s.aiResourceBonus, 0.25, 5, 'AI gathering bonus', 'aiResourceBonus');
   const t = s.veteran.thresholds;
-  t.forEach((v, i) => num(v, 1, 100000, `Rank threshold ${i + 1}`));
-  if (!(t[0] < t[1] && t[1] < t[2])) err.push('Rank thresholds must increase: Bronze < Silver < Gold.');
-  s.veteran.hpMult.forEach((v, i) => num(v, 0.1, 100, `Health multiplier ${i}`));
-  s.veteran.atkMult.forEach((v, i) => num(v, 0.1, 100, `Attack multiplier ${i}`));
-  for (const k of Object.keys(s.healing.rates)) num(s.healing.rates[k], 0, 1, `${k} healing rate`);
-  num(s.healing.monkRate, 0, 1, 'Monk healing rate');
-  num(s.garrison.capacityMult, 0.1, 20, 'Garrison capacity multiplier');
+  t.forEach((v, i) => num(v, 1, 100000, `${RANKS[i + 1]} rank (kills needed)`, `veteran.thresholds.${i}`));
+  if (!(t[0] < t[1] && t[1] < t[2])) err.push({ msg: 'Rank thresholds must increase: Bronze < Silver < Gold.', path: 'veteran.thresholds.1' });
+  s.veteran.hpMult.forEach((v, i) => num(v, 0.1, 100, `${RANKS[i]} health multiplier`, `veteran.hpMult.${i}`));
+  s.veteran.atkMult.forEach((v, i) => num(v, 0.1, 100, `${RANKS[i]} damage multiplier`, `veteran.atkMult.${i}`));
+  for (const k of Object.keys(s.healing.rates)) num(s.healing.rates[k], 0, 1, `${bname(k)} healing rate`, `healing.rates.${k}`);
+  num(s.healing.monkRate, 0, 1, 'Monk healing rate', 'healing.monkRate');
+  num(s.garrison.capacityMult, 0.1, 20, 'Garrison capacity multiplier', 'garrison.capacityMult');
   const v = s.garrison.volley;
-  for (const k of Object.keys(v.baseArrows)) num(v.baseArrows[k], 1, 20, `${k} base arrows`);
-  for (const k of Object.keys(v.maxArrows)) num(v.maxArrows[k], 1, 20, `${k} maximum arrows`);
-  v.thresholds.forEach((t, i) => num(t, 0.01, 1, `Archer occupancy threshold ${i + 1}`));
-  if (v.thresholds.some((t, i) => i > 0 && t <= v.thresholds[i - 1])) err.push('Archer occupancy thresholds must increase.');
-  num(v.extraDamageMult, 0, 10, 'Extra arrow damage');
-  for (const k of Object.keys(v.villagersPerArrow)) num(v.villagersPerArrow[k], 1, 1000, `${k} villagers per arrow`);
-  num(s.garrison.bellRadius, 1, 300, 'Town bell radius');
-  s.retreat.thresholds.forEach((v, i) => num(v, 0, 0.95, `Retreat threshold ${i}`));
-  for (const k of Object.keys(s.regen) as (keyof GameSettings['regen'])[]) num(s.regen[k], 0, 50, `${k} regeneration`);
+  for (const k of Object.keys(v.baseArrows)) num(v.baseArrows[k], 1, 20, `${bname(k)}: arrows per attack`, `garrison.volley.baseArrows.${k}`);
+  for (const k of Object.keys(v.maxArrows)) num(v.maxArrows[k], 1, 20, `${bname(k)}: most arrows per attack`, `garrison.volley.maxArrows.${k}`);
+  v.thresholds.forEach((t, i) => num(t, 0.01, 1, `Archer occupancy threshold ${i + 1}`, `garrison.volley.thresholds.${i}`));
+  if (v.thresholds.some((t, i) => i > 0 && t <= v.thresholds[i - 1])) err.push({ msg: 'Archer occupancy thresholds must increase.' });
+  num(v.extraDamageMult, 0, 10, 'Damage of each extra arrow', 'garrison.volley.extraDamageMult');
+  for (const k of Object.keys(v.villagersPerArrow)) num(v.villagersPerArrow[k], 1, 1000, `${bname(k)}: villagers per extra arrow`, `garrison.volley.villagersPerArrow.${k}`);
+  num(s.garrison.bellRadius, 1, 300, 'Town bell reach', 'garrison.bellRadius');
+  s.retreat.thresholds.forEach((v, i) => num(v, 0, 0.95, `${RANKS[i]} retreat threshold`, `retreat.thresholds.${i}`));
+  for (const k of Object.keys(s.regen) as (keyof GameSettings['regen'])[]) num(s.regen[k], 0, 50, REGEN_LABELS[k] ?? k, `regen.${k}`);
   return err;
 }
+
+/** The settings' problems as messages ([] when the settings are valid). */
+export function validateSettings(s: GameSettings): string[] { return settingsProblems(s).map((p) => p.msg); }
 
 export { PLAYER_COLORS };
