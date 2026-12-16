@@ -49,6 +49,8 @@ If `npm start` says another Vite process is already running, the game is already
 - **Strongholds heal.** Garrison soldiers in a Castle (2 %/s, 30 units), Fortress (1.5 %/s, 20), Town Center (1 %/s, 15) or Watchtower (0.5 %/s, 5).
 - **The town bell.** Under attack, select a Town Center and press *Ring bell* (`B`). Your villagers within 24 tiles drop their work and run inside, and every five of them add an arrow to the Town Center's fire (up to four arrows with the 15 it holds). Press it again for the all clear and they go back to exactly what they were doing.
 - **Archers man the walls.** A Fortress or Castle fires one arrow when empty and one more for each quarter of its garrison filled with archers, crossbowmen or longbowmen: up to five arrows per attack, spread over nearby enemies. Watchtowers always fire one. See *Garrisoned archers* below.
+- **Your towns age with you.** Thatch and timber in the Dark Age, timber framing on stone in the Feudal Age, stone and tile in the Castle Age, in each civilization's own style. Soldiers differ by civilization too.
+- **Opponents with character.** Aggressive ones raid early, defensive ones wall in, expansionists settle new land. They mass before attacking, bring rams to castles and finish what they have won, all without free resources.
 - **Kingdom management.** Hand the economy, army production, a military campaign, defense, research and age advancement to advisors — each one separately, at any time. They use your resources and obey every rule you do.
 - **No population cap** and **renewable resources**: trees regrow, gold and stone deposits reappear, wildlife repopulates, berries regrow, farms reseed.
 - Four civilizations, three ages, up to three AI opponents (five personalities, four difficulties), diplomacy, tribute and trade, Hall of Heroes, statistics, multi-slot saves.
@@ -146,6 +148,15 @@ The rules are settings (`src/config/garrison.ts`, saved with each game): base an
 **Developer mode**: tick it under *Advanced settings → Sandbox and extras*, or start **Test battlefield**. The developer tools (backtick key by default) spawn units and battles, set kills to 24/25/49/50/99/100, change health, advance ages, reveal the map, trigger regeneration, show frame and tick timings, and open a **sprite gallery**.
 
 **Saves** live in the browser's IndexedDB. The game autosaves every five game minutes; `Ctrl+S` quick-saves; *Export to file* makes a backup. Saves from before the automation update still load (advisors start switched off), and saves from before garrisoned archers load with the default arrow rules.
+
+## Good to know in play
+
+- `J` jumps to the last place you were attacked.
+- `Ctrl` + number stores units **or buildings** in a control group, so one key can select your barracks.
+- **Attack-move** keeps a mixed army together and puts it in ranks on arrival. A plain right-click sends everyone at full speed.
+- Villagers go back to their old work after building, and spread out over nearby trees, bushes and rocks.
+- Units behind buildings or trees show as a soft shape in their owner's colour.
+- Up close, rank shows in a soldier's gear: bronze metal, a white crest for silver, plume and halo for gold. Zoomed out, or when selected, you see chevrons.
 
 ## Changing the game
 

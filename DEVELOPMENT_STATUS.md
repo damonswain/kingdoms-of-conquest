@@ -1,6 +1,30 @@
 # Development status
 
-Last updated: 2026-12-14 (town bell; visual upgrade pass; garrisoned archers)
+Last updated: 2026-12-16 (three development cycles: graphics, animation, mechanics, AI, performance, QA)
+
+## Three development cycles, 2026-12-15 to 2026-12-16
+
+Specialist agents worked in separate worktrees; each branch was reviewed on screenshots and numbers, merged, tested and compared with the build before it. Tags: `cycle-0` (start), `cycle-1`, `cycle-2`, `cycle-3`. The loop is described in `tools/DEV_LOOP.md`.
+
+| | cycle-0 | cycle-3 |
+|---|---|---|
+| Automated tests | 290 | 361 |
+| Simulation, 2,000 units | 18.7 ms per tick | about 9.4 ms |
+| Soldiers overlapping, 300-unit battle | 60 % | about 5 % |
+| Hard opponent at 20 minutes (villagers / soldiers) | 31 / 23 | 47 / 37 |
+| Villagers sharing a tile while gathering | 84 % | 7 % |
+| Unit sheets with clipped figures | 57 of 86 | 0 of 262 |
+| AI takes a walled castle held by 20 archers | 0 of 5 | 4 of 5 |
+
+**Graphics.** Seamless terrain with crisp grass, packed roads, yards and paths, shallows and natural shores; hand-worked fields of four crops; dense woods; solid buildings with side walls and real roofs, a look per age, four house plans, castles that dominate and differ by civilization; construction that follows the building's outline; fires anchored to roofs; ruins; restyled panels.
+
+**Units.** Whole riders (they were cut off at the top), five distinct work motions, an eight-frame walk, gallop, wind-up and follow-through for every weapon, falls, flinches, arcs and debris; civilization-specific kit; rank shown by gear; hidden units drawn as silhouettes.
+
+**Play.** Fair but much stronger opponents with distinct personalities, massed attacks, sieges and proper endings; armies that keep their spacing and march together; economy advisor reaches distant deposits; builders resume their work; grouped battle messages; building control groups; `J` to the last attack.
+
+**Bugs fixed.** Villagers trapped by the bell when a Town Center falls; loaded saves drifting from the original (house bonus, fog, last alarm, path cache); conquest campaigns that never finished; the cut-off garrison list and its jumping scroll position; control groups filling with the dead; **armies parking in a dead end on very long marches** (the route search gave up early; in the game since the first version); units stuck for good in small pockets between trees and rocks.
+
+**Tried and dropped.** Cart ruts (looked like outlines when zoomed out), strict worker caps per tree (25 % less wood), pushing blocked soldiers straight in (overlap rose to 25 %), a rewritten A* inner loop (slower).
 
 ## Working
 
@@ -98,16 +122,22 @@ A villager now goes idle only when nothing of that resource is left within reach
 
 ## Known limitations
 
-- Visuals: the art is still shapes drawn in code, in a front-and-slightly-above view on a square grid — it is not painted or isometric. Buildings have one design per civilization and do not change with the age. Gates always face the viewer, even in a north-south wall. Unit animation is the same ten poses as before plus one breathing frame; there is no separate run, and villagers share one work motion for chopping, mining and farming (the tool changes). Damage shows as scorch marks, cracks, holes and fire in two steps rather than three. The interface (panels, buttons, minimap frame) was not restyled. Not checked: Safari and Firefox, and frame rate in a normal browser window (the preview pane caps near 30 fps).
+- Visuals: the art is drawn in code in an oblique view on a square grid, not painted or isometric; that projection is now the largest remaining difference from the owner's reference pictures. Roofs over deep blocks lean so steeply that the far slope is hardly seen; round towers and the mill are still drawn front-on. Damage has two steps plus fire.
+- The Aggressive personality is the weakest at Hard (0 wins, 3 draws, 2 losses against Balanced). Expert is only slightly ahead of Hard.
+- The player's advisors lose to Hard and Expert opponents (4 of 5 QA matches): the default army target of 40 and 6 parallel orders are too low against armies of 90 and more, while thousands of resources sit unused.
+- The campaign status text flickers between "Recovering" and "Waiting for reinforcements".
+- The first frame after starting or loading a game takes 400-500 ms, and an autosave drops a frame (about 29 ms).
+- Very large battles use about 160 MB for unit pictures while on screen; it is released afterwards.
+- Not checked: audio, Safari and Firefox, mouse-driven play over a full match, frame rate in a normal window.
 
-- Town bell: villagers called in while their Town Center is then destroyed come out idle rather than returning to work. A bell does not ring itself and the all clear is never automatic. Computer opponents do not ring a bell as such; the Hard and Expert ones already send villagers to shelter, which earns the same arrows.
+- Town bell: a bell does not ring itself and the all clear is never automatic. Computer opponents do not ring a bell as such; the Hard and Expert ones already send villagers to shelter, which earns the same arrows.
 - Garrisoned archers: the overkill check looks only at the arrows of the volley being fired, not at arrows already in the air. Auto-release sends healed archers out of a building unless the Defense advisor or the AI stationed them there. Computer opponents man strongholds only while an enemy is near (no standing garrisons), and Easy opponents never do. Selecting an enemy stronghold still shows only its name and health.
 
 - Villagers do not switch to a different resource when theirs runs out, and do not look beyond 40 tiles or into unexplored land; they stand idle with a message instead.
 
 - The campaign advisor is competent, not clever: it marches at the pace of its slowest units, picks the best-scoring known building as its objective, and judges odds by rough strength. Siege escorts are simple guard orders. It defeated an Easy opponent on its own; harder opponents were not tested.
 - Automated wall building lays a full palisade ring around the main Town Center (only if you tick it).
-- The economy advisor does not build markets, trade or fish, and villagers still pile onto one bush or tree.
+- The economy advisor does not fish..
 - Computer opponents do not use the new campaign logic and still ignore fog when choosing targets (they do share the stronghold-staffing code with the Defense advisor).
 - Trees sway in three steps rather than smoothly.
 - The music is a single song on repeat: it no longer changes with exploration or battle, and the “Dynamic music” setting was removed with the generated music. Sound effects are synthesised; see the note above about not having been listened to.
@@ -116,10 +146,8 @@ A villager now goes idle only when nothing of that resource is left within reach
 
 ## Recommended next steps
 
-Visual next steps, in order of effect: age-specific building looks (wooden Dark Age, stone Castle Age); distinct chopping, mining and farming motions and a run cycle; water with banks, shallows and animated ripples; roads that form between buildings; gates that turn with their wall; seasonal or civilization-specific ground props; a matching restyle of the HUD frames and minimap.
+After the three cycles, in order of effect: (1) decide on an isometric view, the one large step left towards the reference pictures; (2) let the advisors scale the army to what they can afford; (3) a second and third map, since every match is on the same one; (4) an Aggressive personality that can win at Hard; (5) sound review by ear; (6) start-up and autosave hitches.
 
 1. Listen to the song against the effects and adjust the default music volume; add more songs if one on repeat wears thin.
 2. Play full matches with different advisor combinations; tune campaign retreat odds and economy weights.
-3. Spread gatherers across nearby bushes and trees.
-4. Let computer opponents use the campaign and defense logic.
-5. More maps; smooth tree sway; a run cycle; painted portraits.
+3. Smooth tree sway; painted portraits.
