@@ -895,18 +895,60 @@ export function drawBuilding(p: Painter, type: string, variant = 'h') {
       break;
     }
     case 'house': {
-      const ox = 2, oy = base, L = look(p);
-      const B = (u: number, d: number, w: number, dd: number, h: number) => blk(ox, oy, u, d, w, dd, h);
-      yard(p, 2, base - 22, W - 4, 24, 'rgba(128,100,64,0.42)');
-      // a cottage with its gable to the lane, a long side running back, and a lean-to store
-      const main = B(9, 8, 24, 35, 16);
-      const r = house(p, main, { roof: 'gd', L, win: 0, door: 6.5, doorAt: 0.62, sideWin: 2, seed: 5 });
-      chimney(p, main, 'gd', r, 5, 24, 5, L.age === 0 ? '#8a7b66' : '#8f8881');
-      woodpile(x, ...pr(B(0, 0, 0, 0, 0), 37, 2, 0), 11);
-      house(p, B(1, 2, 12, 16, 9), { roof: 'shed', rise: 5, L, door: 0, win: 0, sideWin: 0, seed: 7, front: (x2, b2) => { x2.fillStyle = '#211a13'; x2.fillRect(b2.x + 2.5, b2.y - 6.5, 6.5, 6.5); planks(x2, b2.x + 2.5, b2.y - 3.6, 6.5, 3.6, '#6b4e30', 3, true, 1.6); } });
-      barrel(x, W - 7, base + 1.6, 2.4, 5.6);
-      if (L.age === 0) washing(x, W - 20, W - 4, base - 20, 3);
-      else { g.fillStyle = 'rgba(70,104,48,0.75)'; g.fillRect(24, base + 0.2, 16, 2.6); for (let i = 0; i < 4; i++) circ(x, 26 + i * 4.2, base + 0.6, 1.1, ['#e8705a', '#f0d04a', '#f4f1e4', '#c98ad8'][i]); }
+      // Four plans chosen from a hash of the position (variant 'p0'..'p3', 'm' mirrored: the plan
+      // is laid out the other way round, never the picture flipped, so the light stays right):
+      // 0 a cottage with its gable to the lane and a lean-to, 1 a wide front with the door in the
+      // middle and a garden, 2 an L of a hall and a gabled wing, 3 a tall house of two storeys
+      // with a jettied upper floor. Roof tone, garden, fence and props also follow the hash.
+      const vm = /^p(\d)(m?)$/.exec(variant), V = vm ? +vm[1] % 4 : 0, M = !!(vm && vm[2]), hs = 7 + V * 31 + (M ? 13 : 0);
+      const ox = 2, oy = base, L0 = look(p), low = L0.age === 0 ? 0.88 : 1;
+      const tone = (hash(hs, 1) - 0.5) * 0.16;
+      const L: Look = { ...L0, roofCol: shade(L0.roofCol, tone), col: shade(L0.col, (hash(hs, 2) - 0.5) * 0.08) };
+      const B = (u: number, d: number, w: number, dd: number, h: number) => blk(ox, oy, u, d, w, dd, Math.round(h * low));
+      const chimCol = L.age === 0 ? '#8a7b66' : '#8f8881';
+      const garden = (gx: number, gy: number, gw: number, rows: number) => {
+        // vegetable beds on the ground layer, a low fence on the structure
+        for (let r = 0; r < rows; r++) { g.fillStyle = '#5e4429'; g.fillRect(gx, gy - r * 3.4, gw, 2.4); for (let c = 0; c < gw / 2.6; c++) if (hash(hs + r, c) > 0.2) { g.fillStyle = ['#6f9440', '#86a646', '#5d8a3c'][(r + c) % 3]; g.beginPath(); g.ellipse(gx + 1.3 + c * 2.6, gy - r * 3.4 + 0.6, 1.1, 0.9, 0, 0, 6.3); g.fill(); } }
+      };
+      const flowers = (fx: number, fy: number, n: number) => { g.fillStyle = 'rgba(70,104,48,0.75)'; g.fillRect(fx, fy, n * 4, 2.4); for (let i = 0; i < n; i++) circ(x, fx + 2 + i * 4, fy + 0.6, 1.1, ['#e8705a', '#f0d04a', '#f4f1e4', '#c98ad8'][(hs + i) % 4]); };
+      yard(p, 2, base - 40, W - 4, 42, 'rgba(128,100,64,0.42)');
+      if (V === 0) {
+        // the gable to the lane, the long side running back, a lean-to store beside it
+        const main = B(M ? 4 : 7, 8, 24, 40, 16);
+        const r = house(p, main, { roof: 'gd', L, win: 0, door: 6.5, doorAt: M ? 0.38 : 0.62, sideWin: 2, seed: hs });
+        chimney(p, main, 'gd', r, M ? main.w - 10 : 5, 26, 5, chimCol);
+        house(p, B(M ? 29 : 1, 2, 12, 16, 9), { roof: 'shed', rise: 5, L, door: 0, win: 0, sideWin: 0, seed: hs + 3, front: (x2, b2) => { x2.fillStyle = '#211a13'; x2.fillRect(b2.x + 2.5, b2.y - 6.5, 6.5, 6.5); planks(x2, b2.x + 2.5, b2.y - 3.6, 6.5, 3.6, '#6b4e30', 3, true, 1.6); } });
+        if (M) woodpile(x, 4, base - 8, 11); else woodpile(x, W - 16, base - 3, 11);
+        barrel(x, M ? W - 9 : 8, base + 1.6, 2.4, 5.6);
+      } else if (V === 1) {
+        // a wide front with the door in the middle, a garden before it
+        const main = B(M ? 2 : 0, 24, 30, 22, 15);
+        const r = house(p, main, { roof: 'gx', L, win: 3, door: 7, doorAt: M ? 0.42 : 0.58, sideWin: 1, seed: hs });
+        chimney(p, main, 'gx', r, M ? 4 : main.w - 9, 9, 6, chimCol);
+        garden(M ? W - 30 : 5, base - 3, 24, 3);
+        fence(x, M ? W - 32 : 3, base + 1.5, M ? W - 3 : 31, base + 1.5);
+        if (L.age === 0) washing(x, M ? 6 : W - 22, M ? 22 : W - 5, base - 2, hs); else flowers(M ? 8 : W - 26, base - 1, 4);
+      } else if (V === 2) {
+        // an L: a hall across the back and a gabled wing coming forward on one side
+        const back = B(M ? 0 : 3, 26, 27, 18, 14);
+        const rb = house(p, back, { roof: 'gx', L, win: 2, door: M ? 6 : 0, doorAt: 0.25, sideWin: 0, seed: hs });
+        chimney(p, back, 'gx', rb, M ? 5 : back.w - 9, 8, 5, chimCol);
+        const wing = B(M ? 21 : 0, 2, 16, 30, 14);
+        house(p, wing, { roof: 'gd', L, win: 0, door: 6, doorAt: 0.5, sideWin: 1, seed: hs + 5 });
+        if (M) { garden(4, base - 2, 18, 2); barrel(x, 22, base + 1.4, 2.3, 5.2); } else { crate(x, W - 18, base + 1, 4.6); barrel(x, W - 10, base + 1.4, 2.3, 5.2); flowers(W - 26, base - 10, 3); }
+      } else {
+        // a tall house: stone or timber ground floor, a jettied upper storey under a steep roof
+        const main = B(M ? 9 : 2, 16, 27, 22, 25);
+        const r = house(p, main, { roof: 'gx', L, win: 0, door: 6.5, doorAt: M ? 0.66 : 0.34, sideWin: 1, seed: hs, front: (x2, b2) => {
+          const jy = b2.y - b2.h * 0.5;
+          x2.fillStyle = L.trim; x2.fillRect(b2.x - 0.5, jy - 1, b2.w + 1, 2.2); x2.fillStyle = 'rgba(0,0,0,0.3)'; x2.fillRect(b2.x, jy + 1.2, b2.w, 1.6);
+          for (let i = 0; i < 3; i++) win(x2, L, b2.x + 3 + i * (b2.w - 11) / 2, b2.y - b2.h + 3.4, 5, 5.4);
+          win(x2, L, b2.x + (M ? 3.5 : b2.w - 8.5), jy + 4, 5, 5);
+        } });
+        chimney(p, main, 'gx', r, M ? 3 : main.w - 8, 9, 6, chimCol);
+        house(p, B(M ? 1 : 32, 2, 13, 13, 9), { roof: 'shed', rise: 5, L, door: 0, win: 0, sideWin: 0, seed: hs + 4, front: (x2, b2) => { woodpile(x2, b2.x + 1.5, b2.y, b2.w - 3); } });
+        if (L.age === 0) washing(x, M ? W - 24 : 18, M ? W - 8 : 34, base - 1, hs); else garden(M ? W - 26 : 16, base - 1, 18, 2);
+      }
       break;
     }
     case 'mill': {

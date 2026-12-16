@@ -811,7 +811,7 @@ export function buildingSprite(type: string, civId: string, color: string, damag
   if (c) return c;
   if (damage === 0) {
     const { cv, meta, shadow } = paint(type, civId, color, variant || 'h', age);
-    metas.set(`${type}|${civId}|${age}`, meta);
+    metas.set(`${type}|${civId}|${variant}|${age}`, meta);
     if (!cache.has(`bs|${type}|${civId}|${variant}|${age}`)) cache.set(`bs|${type}|${civId}|${variant}|${age}`, shadow);
     c = cv;
   } else {
@@ -847,26 +847,26 @@ export function forgetBuildingAge(civId: string, age: number): number {
     const f = k.split('|');
     if ((f[0] === 'b' || f[0] === 'bs' || f[0] === 'c') && f[2] === civId && f[f.length - 1] === String(age) && !(f[0] === 'b' && BUILDINGS[f[1]]?.walkable)) { cache.delete(k); n++; }
   }
-  for (const k of [...metas.keys()]) if (k.endsWith(`|${civId}|${age}`)) metas.delete(k);
+  for (const k of [...metas.keys()]) { const f = k.split('|'); if (f[1] === civId && f[3] === String(age)) metas.delete(k); }
   return n;
 }
 /** Where a building's flags, chimneys and windmill sails sit (logical sprite pixels). */
-export function buildingMeta(type: string, civId: string, age = 2): BuildingMeta {
+export function buildingMeta(type: string, civId: string, age = 2, variant = ''): BuildingMeta {
   if (BUILDINGS[type].walkable) age = 2;
-  let m = metas.get(`${type}|${civId}|${age}`);
-  if (!m) { buildingSprite(type, civId, '#888888', 0, '', age); m = metas.get(`${type}|${civId}|${age}`)!; }
+  let m = metas.get(`${type}|${civId}|${variant}|${age}`);
+  if (!m) { buildingSprite(type, civId, '#888888', 0, variant, age); m = metas.get(`${type}|${civId}|${variant}|${age}`)!; }
   return m;
 }
 
 /** Construction stages: 0 marked-out foundation · 1 frame and scaffolding · 2 walls up, roof going on. */
-export function constructionSprite(type: string, civId: string, color: string, stage: number, age = 2): HTMLCanvasElement {
-  const key = `c|${type}|${civId}|${color}|${stage}|${age}`;
+export function constructionSprite(type: string, civId: string, color: string, stage: number, age = 2, variant = ''): HTMLCanvasElement {
+  const key = `c|${type}|${civId}|${color}|${stage}|${variant}|${age}`;
   let c = cache.get(key);
   if (c) return c;
   const cfg = BUILDINGS[type], BTOP = btop(type);
   const W = cfg.w * 32, H = cfg.h * 32, base = BTOP + H - 3;
   const [cv, x] = canvas(W, H + BTOP);
-  const full = buildingSprite(type, civId, color, 0, '', age);
+  const full = buildingSprite(type, civId, color, 0, variant, age);
   if (cfg.wall || cfg.walkable) {
     // walls and fields simply rise out of the ground
     const f = [0.3, 0.6, 0.85][stage];

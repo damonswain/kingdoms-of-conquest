@@ -874,7 +874,7 @@ export class Renderer {
         const cfg = BUILDINGS[b.type];
         if (cfg.wall || cfg.walkable) continue;
         const bt = btop(b.type);
-        ctx.drawImage(buildingShadow(b.type, s.players[b.owner].civ, '', s.players[b.owner].age), sx(b.x), sy(b.y) - bt * k, (b.w * TILE + shadowPad(b.type)) * k, (b.h * TILE + bt) * k);
+        ctx.drawImage(buildingShadow(b.type, s.players[b.owner].civ, b.type === 'house' ? this.houseVariant(g, b.x, b.y) : '', s.players[b.owner].age), sx(b.x), sy(b.y) - bt * k, (b.w * TILE + shadowPad(b.type)) * k, (b.h * TILE + bt) * k);
       }
       ctx.globalAlpha = 1;
     }
@@ -1062,6 +1062,20 @@ export class Renderer {
     for (let i = 0; i < 3 && taken.includes(v); i++) v = (v + 1) & 3;
     return v;
   }
+  /** Which of the four house plans (and whether mirrored) stands at (x, y): hashed from the position, then turned to differ from the house to its left and the one above. */
+  private houseVariant(g: Game, x: number, y: number, depth = 0): string {
+    let v = Math.floor(hash2(x, y, 73) * 4) & 3;
+    const m = hash2(x, y, 74) > 0.5 ? 'm' : '';
+    if (depth > 6) return 'p' + v + m;
+    const taken: number[] = [];
+    for (const [tx, ty] of [[x - 1, y], [x, y - 1], [x - 1, y + 1]]) {
+      if (tx < 0 || ty < 0 || tx >= W || ty >= H) continue;
+      const id = g.tileB[ty * W + tx], nb = id ? g.buildings.get(id) : undefined;
+      if (nb && nb.type === 'house' && (nb.x < x || nb.y < y)) taken.push(+this.houseVariant(g, nb.x, nb.y, depth + 1)[1]);
+    }
+    for (let i = 0; i < 3 && taken.includes(v); i++) v = (v + 1) & 3;
+    return 'p' + v + m;
+  }
   private drawBuilding(g: Game, b: Building, o: DrawOpts, sx: (x: number) => number, sy: (y: number) => number, ts: number, now: number, colors: string[]) {
     const ctx = this.ctx, gfx = this.gfx, k = ts / TILE;
     const cfg = BUILDINGS[b.type], civ = g.s.players[b.owner].civ, color = colors[b.owner], age = g.s.players[b.owner].age;
@@ -1070,17 +1084,17 @@ export class Renderer {
     if (b.progress < 1) {
       // the building goes up in visible stages
       const stage = b.progress < 0.25 ? 0 : b.progress < 0.62 ? 1 : 2;
-      ctx.drawImage(constructionSprite(b.type, civ, color, stage, age), dx, dy, dw, dh);
+      ctx.drawImage(constructionSprite(b.type, civ, color, stage, age, b.type === 'house' ? this.houseVariant(g, b.x, b.y) : ''), dx, dy, dw, dh);
       bar(ctx, dx + dw * 0.1, sy(b.y + b.h) - 6, dw * 0.8, 4, b.progress, '#e8c04a');
     } else {
       const f = b.hp / buildingMaxHp(g, b);
       const dmg = cfg.wall ? (f < 0.4 ? 1 : 0) : f < 0.33 ? 2 : f < 0.66 ? 1 : 0;
       // farms: one of four fields chosen from a hash of the position, never the same as the field
       // beside or above it; stubble once worked out
-      const variant = cfg.wall ? this.wallVariant(g, b) : b.type === 'farm' ? 'f' + this.farmVariant(g, b.x, b.y, 0) + (b.food <= 0 ? 'e' : '') : '';
+      const variant = cfg.wall ? this.wallVariant(g, b) : b.type === 'farm' ? 'f' + this.farmVariant(g, b.x, b.y, 0) + (b.food <= 0 ? 'e' : '') : b.type === 'house' ? this.houseVariant(g, b.x, b.y) : '';
       ctx.drawImage(buildingSprite(b.type, civ, color, dmg, variant, age), dx, dy, dw, dh);
       if (!small && !cfg.wall && !cfg.walkable) {
-        const meta = buildingMeta(b.type, civ, age);
+        const meta = buildingMeta(b.type, civ, age, variant);
         // windmill sails
         if (meta.mill) {
           const [mx, my, len] = meta.mill, cx = dx + mx * k, cy = dy + my * k, a0 = gfx.envAnim ? now * 0.7 + b.id : 0.5;
