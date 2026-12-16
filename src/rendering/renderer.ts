@@ -121,7 +121,7 @@ export class Renderer {
   private worn = new Float32Array(N);
   private wornKey = -1;
   /** A chunk whose material pass is done and waits in lowRes for its detail pass. */
-  private pending: { key: number; far: boolean; sig: number; stage: number } | null = null;
+  private pending: { key: number; far: boolean; sig: number; stage: number; touched: number } | null = null;
   private fog: HTMLCanvasElement;
   private fogCtx: CanvasRenderingContext2D;
   private fogVer = -1;
@@ -201,7 +201,7 @@ export class Renderer {
   /** Paint one chunk's ground into baseImg (CH*TILE px square) or baseFar (BR px square). */
   private genBase(g: Game, cx: number, cy: number, far: boolean): ImageData { this.material(g, cx, cy); return this.compose(cx, cy, far); }
   /** The material pass for one chunk, into lowRes. */
-  private material(g: Game, cx: number, cy: number) {
+  private material(g: Game, cx: number, cy: number, pyFrom = -1, pyTo = BR) {
     const { terrain, shade: sh, forest } = g.map, worn = this.worn;
     const x0 = cx * CH, y0 = cy * CH;
     const G = CH + 2 * GA;
@@ -231,7 +231,7 @@ export class Renderer {
       const a = N[ya | xa], b = N[ya | xb], cc = N[yb | xa], d = N[yb | xb];
       return a + (b - a) * tx + (cc - a) * ty + (a - b - cc + d) * tx * ty;
     };
-    for (let py = -1; py <= BR; py++) {
+    for (let py = pyFrom; py <= pyTo; py++) {
       const v = y0 + (py + 0.5) / BP, ri = py + 1;
       for (let px = -1; px <= BR; px++) {
         const u = x0 + (px + 0.5) / BP, ci = px + 1;
@@ -615,21 +615,31 @@ export class Renderer {
     if (e && !stale) { e.used = this.frame; return e.c; }
     const fallback = () => { if (e) e.used = this.frame; return e ? e.c : null; };
     if (performance.now() > deadline) return fallback();
-    // When time is short painting is spread over three frames, each costing about what one
-    // whole chunk used to: the material pass, the top half of the detail pass, then the bottom
-    // half with the decor. Only one chunk is in progress at a time (they share the buffers).
+    // Painting is spread over several frames, in six steps of a few milliseconds each: the
+    // material pass in three bands of rows, the detail pass in three, the last with the decor.
+    // A step starts only if its usual cost fits in what is left of this frame's budget (the
+    // first step of a frame always may, so painting never stalls). Only one chunk is in
+    // progress at a time (they share the buffers).
     let p = this.pending;
     if (!p || p.key !== key || p.far !== far) {
-      this.material(g, cx, cy);
-      p = this.pending = { key, far, sig: this.bsig[key], stage: 1 };
-      if (performance.now() > deadline) return fallback();
+      // never throw away a chunk that is part way through and still wanted (worked on this frame or the last)
+      if (p && p.touched >= this.frame - 1) return fallback();
+      if (!this.fits(0, far, deadline)) return fallback();
+      p = this.pending = { key, far, sig: this.bsig[key], stage: 0, touched: this.frame };
     }
-    const half = (far ? BR : CH * TILE) / 2;
-    if (p.stage === 1) {
-      this.compose(cx, cy, far, 0, half);
-      p.stage = 2;
-      if (performance.now() > deadline) return fallback();
+    p.touched = this.frame;
+    const side = far ? BR : CH * TILE, band = (i: number, n: number) => Math.round((n * i) / 3);
+    while (p.stage < 5) {
+      if (!this.fits(p.stage, far, deadline)) return fallback();
+      const t = performance.now(), st = p.stage;
+      // material rows run from -1 to BR (the apron)
+      if (st < 3) this.material(g, cx, cy, band(st, BR + 2) - 1, band(st + 1, BR + 2) - 2);
+      else this.compose(cx, cy, far, band(st - 3, side), band(st - 2, side));
+      this.spent(st, far, t);
+      p.stage++;
     }
+    if (!this.fits(5, far, deadline)) return fallback();
+    const t3 = performance.now();
     const sig = p.sig;
     this.pending = null;
     if (!e) {
@@ -645,7 +655,7 @@ export class Renderer {
     }
     const x = e.c.getContext('2d')!;
     x.setTransform(1, 0, 0, 1, 0, 0);
-    x.putImageData(this.compose(cx, cy, far, half), 0, 0);
+    x.putImageData(this.compose(cx, cy, far, band(2, side)), 0, 0);
     if (far) x.scale(0.5, 0.5);
     this.decor(x, g, cx, cy, far);
     if (far) {
@@ -660,9 +670,50 @@ export class Renderer {
       }
       this.farDirty.delete(key);
     }
+    this.spent(5, far, t3);
     e.sig = sig;
     e.used = this.frame;
     return e.c;
+  }
+  /** The chunks on screen last frame, and which way the camera moved. */
+  private view = { cx0: 0, cy0: 0, cx1: -1, cy1: -1, far: false, camX: 0, camY: 0, vx: 0, vy: 0, ok: false };
+  /**
+   * Paint terrain chunks just off screen while the browser is idle, those the camera is moving
+   * towards first, so scrolling finds them ready. remaining() is the idle time left (ms).
+   */
+  paintAhead(g: Game, remaining: () => number) {
+    const v = this.view;
+    if (!v.ok) return;
+    const cache = v.far ? this.far : this.near, todo: [number, number, number][] = [];
+    const mx = (v.cx0 + v.cx1) / 2, my = (v.cy0 + v.cy1) / 2, sp = Math.hypot(v.vx, v.vy) || 1;
+    for (let cy = Math.max(0, v.cy0 - 1); cy <= Math.min(CHN - 1, v.cy1 + 1); cy++) for (let cx = Math.max(0, v.cx0 - 1); cx <= Math.min(CHN - 1, v.cx1 + 1); cx++) {
+      const key = cy * CHN + cx, e = cache.get(key);
+      if (e && e.sig === this.bsig[key] && !(v.far && this.farDirty.has(key))) continue;
+      const dx = cx - mx, dy = cy - my;
+      todo.push([cx, cy, (dx * v.vx + dy * v.vy) / sp - Math.hypot(dx, dy) * 0.5]); // ahead first, then nearest
+    }
+    todo.sort((a, b) => b[2] - a[2]);
+    // a chunk already in progress is finished first (the frame may have started it for the screen)
+    const p = this.pending;
+    if (p && p.far === v.far) todo.unshift([p.key % CHN, (p.key / CHN) | 0, 0]);
+    this.stepFrame = this.frame; // in idle time every step must fit what is left
+    for (const [cx, cy] of todo) {
+      if (remaining() < 3) return;
+      this.chunk(g, cx, cy, v.far, performance.now() + Math.min(remaining() - 1, 10));
+      if (this.pending) return; // ran out of time part way through
+    }
+  }
+  /** Usual cost of each painting step (ms, near then far), learned as chunks are painted. */
+  private stepMs = new Float64Array([3, 3, 3, 3.5, 3.5, 4.5, 3, 3, 3, 1, 1, 3]);
+  private stepFrame = -1;
+  private fits(stage: number, far: boolean, deadline: number) {
+    if (this.stepFrame !== this.frame) return performance.now() < deadline; // nothing done yet this frame
+    return performance.now() + this.stepMs[(far ? 6 : 0) + stage] <= deadline;
+  }
+  private spent(stage: number, far: boolean, t: number) {
+    const i = (far ? 6 : 0) + stage;
+    this.stepMs[i] += (performance.now() - t - this.stepMs[i]) * 0.2;
+    this.stepFrame = this.frame;
   }
 
   // ------------------------------------------------------------------ fog of war
@@ -725,6 +776,9 @@ export class Renderer {
     this.fresh = false;
     const cs = CH * ts;
     const cy1 = (vy1 / CH) | 0, cx1 = (vx1 / CH) | 0;
+    const v = this.view;
+    v.vx = cam.x - v.camX; v.vy = cam.y - v.camY; v.camX = cam.x; v.camY = cam.y;
+    v.cx0 = (vx0 / CH) | 0; v.cy0 = (vy0 / CH) | 0; v.cx1 = cx1; v.cy1 = cy1; v.far = farLod; v.ok = true;
     for (let cy = (vy0 / CH) | 0; cy <= cy1; cy++) for (let cx = (vx0 / CH) | 0; cx <= cx1; cx++) {
       const c = this.chunk(g, cx, cy, farLod, deadline) ?? (farLod ? this.near : this.far).get(cy * CHN + cx)?.c;
       // snap both edges to device pixels so neighbouring chunks share their border exactly

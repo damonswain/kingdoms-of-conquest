@@ -72,6 +72,7 @@ export class App {
   private frames = 0;
   private fpsAt = 0;
   private hudAt = 0;
+  private idleQ = false;
   private lastGroup = { n: -1, t: 0 };
   canvas: HTMLCanvasElement;
 
@@ -231,6 +232,11 @@ export class App {
       posts: this.myUnits().filter((u) => u.auto === 'def' && u.postX !== undefined).slice(0, 60).map((u) => ({ x: u.postX!, y: u.postY! })),
       autoIcons: this.ui.autoIcons,
     });
+    if (!this.idleQ && typeof requestIdleCallback === 'function') {
+      // terrain just off screen is painted in the browser's spare time
+      this.idleQ = true;
+      requestIdleCallback((d) => { this.idleQ = false; if (this.game) this.renderer.paintAhead(this.game, () => d.timeRemaining()); });
+    }
     if (this.frames % 5 === 0 && this.ui.showMini) this.renderer.drawMinimap(g, this.cam, now);
     if (now - this.hudAt > 0.2) { this.hudAt = now; this.hud.update(); }
     this.sound.update(g, this, dt);
