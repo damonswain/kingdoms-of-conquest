@@ -9,7 +9,7 @@ import { BUILDINGS } from '../config/buildings';
 import { CIVS } from '../config/civilizations';
 import { RANK_COLORS } from '../config/veterans';
 
-import { type Ctx, S, canvas, shade, line, circ, ell, rrect, poly, hash, masonry } from './materials';
+import { type Ctx, S, canvas, shade, mix, line, circ, ell, rrect, poly, hash, masonry } from './materials';
 import { BTOP, drawBuilding, type BuildingMeta } from './buildingArt';
 
 export { shade, BTOP };
@@ -937,15 +937,21 @@ function crown(x: Ctx, cx: number, cy: number, rx: number, ry: number, g: string
   x.drawImage(tc, 0, 0, TREE_W, TREE_H);
 }
 
-/** A tree. variant 0-10 (oaks, beech, apple, birch, pines, poplar, golden ash); sway -1/0/1 leans the crown with the wind. */
-export function treeSprite(variant: number, sway: number, shadow: boolean): HTMLCanvasElement {
-  const key = `t|${variant}|${sway}|${shadow}`;
+/**
+ * A tree. variant 0-10 (oaks, beech, apple, birch, pines, poplar, golden ash); sway -1/0/1 leans
+ * the crown with the wind; deep 1 is a tree well inside a wood, darker and duller, in the shade
+ * of its neighbours.
+ */
+export function treeSprite(variant: number, sway: number, shadow: boolean, deep = 0): HTMLCanvasElement {
+  const key = `t|${variant}|${sway}|${shadow}|${deep}`;
   let c = cache.get(key);
   if (c) return c;
   const [cv, x] = canvas(TREE_W, TREE_H);
   const v = variant % TREE_VARIANTS;
   const bx = TREE_FOOT.x, by = TREE_FOOT.y, sw = sway;
   const greens = [['#255a26', '#377d33', '#5a9f45'], ['#22522b', '#34763b', '#519a4e'], ['#2f5f22', '#47822e', '#6ea642'], ['#235a34', '#357c47', '#55a05e'], ['#3a5c24', '#56802f', '#7ea044']];
+  // inside a wood: darker, a little bluer and duller, the highlights kept so crowns still read
+  const dk = (g: string[]) => deep ? [mix(g[0], '#121e17', 0.5), mix(g[1], '#18261d', 0.42), mix(g[2], '#2e3e2a', 0.4)] : g;
   const trunk = (h: number, w: number, col: string, dk: string) => {
     poly(x, [bx - w - 2.2, by, bx - w * 0.72, by - h * 0.3, bx - w * 0.6, by - h, bx + w * 0.6, by - h, bx + w * 0.72, by - h * 0.3, bx + w + 2.4, by], col);
     poly(x, [bx + w * 0.1, by - h, bx + w * 0.6, by - h, bx + w * 0.72, by - h * 0.3, bx + w + 2.4, by, bx + w * 0.3, by], dk);
@@ -954,13 +960,14 @@ export function treeSprite(variant: number, sway: number, shadow: boolean): HTML
   };
   if (v >= 6 && v <= 8) {
     // conifers: drooping tiers of boughs around a straight stem
-    const h = v === 6 ? 56 : v === 7 ? 44 : 66, w0 = v === 8 ? 13 : v === 7 ? 13.5 : 15;
-    const g = v === 7 ? ['#1f4d36', '#2c6646', '#3f8358'] : v === 8 ? ['#183f2c', '#235438', '#326e49'] : ['#1b4630', '#28603e', '#3a7c4f'];
+    const h = v === 6 ? 54 : v === 7 ? 44 : 62, w0 = v === 8 ? 16.5 : v === 7 ? 15 : 18.5;
+    // spruce, fir and pine: grey-greens, not emerald, and each with its own ragged tiers
+    const g = dk(v === 7 ? ['#2c4a3a', '#3c604b', '#56785e'] : v === 8 ? ['#24392e', '#33503f', '#4a6a52'] : ['#2a4434', '#3a5a44', '#527456']);
     if (shadow) ell(x, bx + 10, by + 1, 16, 4.6, 'rgba(0,0,0,0.24)');
     x.fillStyle = '#4d3520'; x.fillRect(bx - 1.7, by - 11, 3.4, 11); x.fillStyle = 'rgba(0,0,0,0.25)'; x.fillRect(bx + 0.3, by - 11, 1.4, 11);
     const tiers = v === 7 ? 5 : 6;
     for (let i = 0; i < tiers; i++) {
-      const t = i / tiers, hw = w0 * (1 - t * 0.8), y0 = by - 7 - t * h * 0.8, y1 = y0 - h * 0.3, lean = sw * (0.5 + t * 1.6), n = Math.max(3, Math.round(hw / 2.6));
+      const t = i / tiers, rag = 0.82 + hash(v * 13 + i, 5) * 0.32, hw = w0 * (1 - t * 0.8) * rag, y0 = by - 7 - t * h * 0.8 + (hash(i, v * 7) - 0.5) * 2.4, y1 = y0 - h * 0.3, lean = sw * (0.5 + t * 1.6), n = Math.max(3, Math.round(hw / 2.6));
       const pts: number[] = [bx + lean, y1, bx - hw, y0 + 1.5];
       for (let k = 0; k <= n * 2; k++) pts.push(bx - hw + (hw * 2 * k) / (n * 2), y0 + (k % 2 ? -1.6 : 2.4) + hash(v * 9 + i, k) * 1.2);
       pts.push(bx + hw, y0 + 1.5);
@@ -977,16 +984,16 @@ export function treeSprite(variant: number, sway: number, shadow: boolean): HTML
     poly(x, [bx - 2.6, by, bx - 1.4, by - 36, bx + 1.4, by - 36, bx + 2.8, by], '#e8e1d0'); x.fillStyle = 'rgba(0,0,0,0.16)'; x.fillRect(bx + 0.4, by - 36, 1.4, 36);
     x.fillStyle = '#34322c'; for (let i = 0; i < 7; i++) x.fillRect(bx - 1.6 + (i % 2) * 1.6, by - 4 - i * 4.6, 1.7, 0.9);
     line(x, bx, by - 28, bx - 6, by - 36, '#d9d2c0', 1.1); line(x, bx, by - 31, bx + 6, by - 38, '#cfc8b6', 1.1);
-    crown(x, bx, by - 48, 13, 17, ['#4d8a34', '#74ac48', '#a6cf68'], 55, sw);
+    crown(x, bx, by - 48, 13, 17, dk(['#4d8a34', '#74ac48', '#a6cf68']), 55, sw);
   } else if (v === 9) {
     // poplar: tall and narrow
     if (shadow) ell(x, bx + 9, by + 1, 13, 4, 'rgba(0,0,0,0.22)');
     trunk(18, 2.2, '#5b4226', '#3f2d19');
-    crown(x, bx, by - 44, 10.5, 28, ['#2a5d2a', '#3f8236', '#62a44a'], 91, sw);
+    crown(x, bx, by - 44, 10.5, 28, dk(['#2a5d2a', '#3f8236', '#62a44a']), 91, sw);
   } else {
     // broadleaf: a flared trunk with a fork, and a broad layered crown
     const golden = v === 10;
-    const g = golden ? ['#7a7a24', '#a39a2e', '#cfc24c'] : greens[v % greens.length];
+    const g = dk(golden ? ['#7a7a24', '#a39a2e', '#cfc24c'] : greens[v % greens.length]);
     const big = v === 2 ? 1.14 : v === 3 ? 0.86 : v === 4 ? 0.94 : 1;
     const th = 19 * big, rx = (v === 0 || v === 2 ? 20 : 17) * big, ry = (v === 1 ? 18 : 16) * big;
     if (shadow) ell(x, bx + 12 * big, by + 1.5, 19 * big, 5.6 * big, 'rgba(0,0,0,0.24)');
@@ -999,13 +1006,36 @@ export function treeSprite(variant: number, sway: number, shadow: boolean): HTML
   cache.set(key, cv);
   return cv;
 }
+/** Undergrowth at the margin of a wood: 0 hazel bush, 1 bracken, 2 a young spruce. */
+export function shrubSprite(kind: number, shadow: boolean): HTMLCanvasElement {
+  const key = `sh|${kind}|${shadow}`;
+  let c = cache.get(key);
+  if (c) return c;
+  const [cv, x] = canvas(32, 32);
+  if (shadow) ell(x, 18, 27, 9, 2.6, 'rgba(0,0,0,0.22)');
+  if (kind === 0) {
+    for (const [bx, by, r, col] of [[16, 22, 7, '#2f5a2a'], [10.5, 24, 5, '#2a5226'], [21.5, 24, 5.2, '#2a5226'], [13, 18.5, 4.6, '#3d6e32'], [19, 18, 4.2, '#3d6e32'], [14, 16.5, 3, '#56883f'], [18.5, 16, 2.2, '#6a9a4a']] as [number, number, number, string][]) circ(x, bx, by, r, col);
+    for (let i = 0; i < 14; i++) { const a = hash(i, 3) * 6.3, d = Math.sqrt(hash(3, i)) * 7; x.fillStyle = hash(i, 9) > 0.5 ? 'rgba(200,230,140,0.3)' : 'rgba(10,30,12,0.3)'; x.fillRect(16 + Math.cos(a) * d * 1.2, 21 + Math.sin(a) * d * 0.8, 1.4, 0.9); }
+  } else if (kind === 1) {
+    for (let k = 0; k < 9; k++) {
+      const a = Math.PI * (1.05 + k * 0.11), len = 8 + hash(k, 11) * 4, ex = 16 + Math.cos(a) * len * 1.1, ey = 26 + Math.sin(a) * len;
+      x.strokeStyle = k < 4 ? '#6f8f3e' : k < 7 ? '#55763a' : '#8c8a44'; x.lineWidth = 1.3; x.beginPath(); x.moveTo(16, 26); x.quadraticCurveTo((16 + ex) / 2, (26 + ey) / 2 - 3, ex, ey); x.stroke();
+      for (let j = 1; j < 4; j++) { const t = j / 4, px = 16 + (ex - 16) * t, py = 26 + (ey - 26) * t - 1.5 * Math.sin(t * Math.PI); line(x, px, py, px - 1.6, py + 1.4, x.strokeStyle as string, 0.7); }
+    }
+  } else {
+    x.fillStyle = '#4d3520'; x.fillRect(15.3, 22, 1.6, 5);
+    for (let i = 0; i < 4; i++) { const t = i / 4, hw = 7.5 * (1 - t * 0.75), y0 = 24 - t * 16; poly(x, [16, y0 - 7, 16 - hw, y0 + 1, 16 + hw, y0 + 1], i % 2 ? '#2f4a38' : '#2a4434'); poly(x, [16, y0 - 7, 16 - hw, y0 + 1, 16 - hw * 0.2, y0 + 0.4], '#46644e'); poly(x, [16, y0 - 7, 16 + hw, y0 + 1, 16 + hw * 0.3, y0 + 0.6], 'rgba(0,0,0,0.2)'); }
+  }
+  cache.set(key, cv);
+  return cv;
+}
 /** Stump (kind 2) or sapling (kind 3). */
 export function groundPlant(kind: number, shadow: boolean): HTMLCanvasElement {
   const key = `gp|${kind}|${shadow}`;
   let c = cache.get(key);
   if (c) return c;
   const [cv, x] = canvas(32, 32);
-  if (kind === 2) { if (shadow) ell(x, 17.5, 23, 6, 2.6, 'rgba(0,0,0,0.22)'); poly(x, [11.5, 23, 12.4, 17.6, 19.6, 17.6, 20.5, 23], '#5a3f24'); ell(x, 16, 17.6, 3.7, 2, '#c9a877'); x.strokeStyle = '#a8865a'; x.lineWidth = 0.6; x.beginPath(); x.ellipse(16, 17.6, 2, 1, 0, 0, 6.3); x.stroke(); line(x, 12, 22.6, 10, 24.4, '#5a3f24', 1.2); }
+  if (kind === 2) { if (shadow) ell(x, 17.5, 23, 6, 2.6, 'rgba(0,0,0,0.22)'); for (let i = 0; i < 5; i++) ell(x, 9 + hash(i, 21) * 14, 22 + hash(21, i) * 6, 1.6, 1, i % 2 ? '#c9a877' : '#b08a5a'); poly(x, [11.5, 23, 12.4, 17.6, 19.6, 17.6, 20.5, 23], '#5a3f24'); ell(x, 16, 17.6, 3.7, 2, '#e0c08a'); x.strokeStyle = '#a8865a'; x.lineWidth = 0.6; x.beginPath(); x.ellipse(16, 17.6, 2, 1, 0, 0, 6.3); x.stroke(); line(x, 12, 22.6, 10, 24.4, '#5a3f24', 1.2); }
   else { if (shadow) ell(x, 17, 26.5, 4.5, 1.8, 'rgba(0,0,0,0.2)'); line(x, 16, 26.5, 16, 17, '#6b4a2b', 1.4); circ(x, 16, 14.5, 4.6, '#4f9a3f'); circ(x, 13.4, 17.6, 2.8, '#3f8a3c'); circ(x, 18.4, 16.8, 2.6, '#5fae4b'); circ(x, 15, 13, 1.6, 'rgba(255,255,255,0.14)'); }
   cache.set(key, cv);
   return cv;
