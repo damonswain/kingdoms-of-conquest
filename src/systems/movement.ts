@@ -2,7 +2,7 @@
 // path following with stuck recovery, and soft unit-unit separation.
 import type { Game } from '../core/game';
 import { W, type Unit } from '../core/types';
-import { unitRadius } from '../config/units';
+import { unitRadius, UNITS } from '../config/units';
 
 /** Step towards a point, sliding along obstacles. Returns true when the point is reached. */
 export function moveDirect(g: Game, u: Unit, tx: number, ty: number, step: number): boolean {
@@ -84,37 +84,132 @@ export function goTo(g: Game, u: Unit, tx: number, ty: number, step: number) {
   }
 }
 
+/**
+ * One step towards (tx,ty) through a crowd: straight on if that does not push into someone,
+ * otherwise a sidestep to one side or the other; if every way is taken, wait. Used by melee
+ * soldiers closing in on their target, so the ones behind flow round the fighters to free
+ * places on the ring instead of shoving into their backs. Returns false when it had to wait.
+ */
+export function crowdStep(g: Game, u: Unit, tx: number, ty: number, step: number, ignore: number): boolean {
+  const dx = tx - u.x, dy = ty - u.y, d = Math.hypot(dx, dy);
+  if (d < 1e-6) return true;
+  const ux = dx / d, uy = dy / d, ru = unitRadius(u.type), side = u.id & 1 ? 1 : -1, len = Math.min(step, d);
+  // neighbours that any of the candidate steps could run into
+  let k = 0;
+  g.forNear(u.x, u.y, 1.2, (v) => {
+    if (v === u || v.id === ignore || k >= NB_MAX) return;
+    const m = 0.85 * SPACE * (ru + unitRadius(v.type));
+    const ox = u.x - v.x, oy = u.y - v.y;
+    if (ox * ox + oy * oy > (m + len) * (m + len)) return;
+    nbX[k] = v.x; nbY[k] = v.y; nbM[k] = m; nbD[k] = ox * ox + oy * oy; k++;
+  });
+  for (const a of SIDESTEP) {
+    const c = Math.cos(a * side), s = Math.sin(a * side);
+    const nx = u.x + (ux * c - uy * s) * len, ny = u.y + (ux * s + uy * c) * len;
+    let blocked = false;
+    for (let j = 0; j < k; j++) {
+      const ex = nx - nbX[j], ey = ny - nbY[j], e2 = ex * ex + ey * ey;
+      // only a step that pushes further into someone is refused
+      if (e2 < nbM[j] * nbM[j] && e2 < nbD[j]) { blocked = true; break; }
+    }
+    if (blocked) continue;
+    moveDirect(g, u, a === 0 ? tx : nx, a === 0 ? ty : ny, step);
+    return true;
+  }
+  return false;
+}
+const NB_MAX = 48;
+const nbX = new Float64Array(NB_MAX), nbY = new Float64Array(NB_MAX), nbM = new Float64Array(NB_MAX), nbD = new Float64Array(NB_MAX);
+const SIDESTEP = [0, 0.8, -0.8, 1.6, -1.6];
+
 function anchored(u: Unit): boolean {
   const o = u.order;
   return !!o && ((o.t === 'gather' && (o.phase === 1 || o.phase === 3)) || o.t === 'build' || o.t === 'repair');
 }
 
-/** Soft collision: overlapping units push each other apart (never into blocked tiles). */
+/** A soldier with nothing to do: idle soldiers keep a loose rank around each other instead of packing shoulder to shoulder. */
+export function resting(u: Unit): boolean {
+  return !u.order && !u.target && !u.moving && UNITS[u.type].military;
+}
+/** Idle soldiers stand this many times their combined radii apart. */
+export const REST_SPACING = 1.7;
+
+/**
+ * Soft collision: overlapping units push each other apart (never into blocked tiles).
+ * A unit on the move gives way to one standing still (a fighter, a sentry, someone who has
+ * arrived), so columns flow around the front line instead of compressing it into a blob.
+ * Idle soldiers also ease apart until they stand in loose ranks; the push is gentle and has a
+ * dead zone so a resting crowd settles instead of jittering.
+ */
+// Flat copies of the crowd for separate(): positions, radii, owners and state bits on a fine
+// grid of their own, so the inner loop touches typed arrays only (it runs for every pair of
+// neighbours every tick, and was the most expensive part of a big battle).
+const SC = 1.8, SGW = Math.ceil(W / SC);
+const sHead = new Int32Array(SGW * SGW);
+let sNext = new Int32Array(1024), sX = new Float64Array(1024), sY = new Float64Array(1024), sR = new Float32Array(1024);
+let sOwn = new Int16Array(1024), sBits = new Uint8Array(1024);
+/** Soldiers keep a little more room than their bodies need, so each figure can be told apart. */
+export const SPACE = 1.25;
+const ACTIVE = 1, ANCHOR = 2, MOVING = 4, REST = 8;
+
 export function separate(g: Game) {
-  const units = g.s.units;
-  for (let i = 0; i < units.length; i++) {
+  const units = g.s.units, n = units.length;
+  if (sX.length < n) {
+    const m = n * 2;
+    sNext = new Int32Array(m); sX = new Float64Array(m); sY = new Float64Array(m); sR = new Float32Array(m); sOwn = new Int16Array(m); sBits = new Uint8Array(m);
+  }
+  sHead.fill(-1);
+  for (let i = 0; i < n; i++) {
     const u = units[i];
-    if (u.dead || u.inside || anchored(u)) continue;
-    const ru = unitRadius(u.type);
+    if (u.dead || u.inside) { sBits[i] = 0; continue; }
+    sX[i] = u.x; sY[i] = u.y; sR[i] = unitRadius(u.type) * (u.type === 'villager' ? 1 : SPACE); sOwn[i] = u.owner;
+    sBits[i] = ACTIVE | (anchored(u) ? ANCHOR : 0) | (u.moving ? MOVING : 0) | (resting(u) ? REST : 0);
+    const c = Math.min(SGW - 1, (u.y / SC) | 0) * SGW + Math.min(SGW - 1, (u.x / SC) | 0);
+    sNext[i] = sHead[c]; sHead[c] = i;
+  }
+  for (let i = 0; i < n; i++) {
+    const bi = sBits[i];
+    if (!(bi & ACTIVE) || bi & ANCHOR) continue;
+    const u = units[i];
+    const ux = sX[i], uy = sY[i], ru = sR[i], rest = (bi & REST) !== 0, mov = (bi & MOVING) !== 0, own = sOwn[i];
     let px = 0, py = 0;
-    g.forNear(u.x, u.y, 1.1, (v) => {
-      if (v === u || anchored(v)) return;
-      const dx = u.x - v.x, dy = u.y - v.y;
-      const min = ru + unitRadius(v.type);
-      const d2 = dx * dx + dy * dy;
-      if (d2 >= min * min) return;
-      if (d2 < 1e-6) { const a = ((u.id * 2654435761) >>> 0) / 4294967296 * 6.283; px += Math.cos(a) * 0.1; py += Math.sin(a) * 0.1; return; }
-      const d = Math.sqrt(d2);
-      // moving units yield less so columns keep flowing
-      const w = (u.moving ? 0.35 : 0.5) * (min - d) / d;
-      px += dx * w; py += dy * w;
-    });
+    const cx = Math.min(SGW - 1, (ux / SC) | 0), cy = Math.min(SGW - 1, (uy / SC) | 0);
+    const x0 = cx > 0 ? cx - 1 : 0, x1 = cx < SGW - 1 ? cx + 1 : cx, y0 = cy > 0 ? cy - 1 : 0, y1 = cy < SGW - 1 ? cy + 1 : cy;
+    for (let gy = y0; gy <= y1; gy++) for (let gx = x0; gx <= x1; gx++) {
+      for (let j = sHead[gy * SGW + gx]; j >= 0; j = sNext[j]) {
+        const bj = sBits[j];
+        if (j === i || bj & ANCHOR) continue;
+        const dx = ux - sX[j], dy = uy - sY[j];
+        const min = ru + sR[j];
+        const d2 = dx * dx + dy * dy;
+        const loose = rest && (bj & REST) !== 0 && sOwn[j] === own;
+        const want = loose ? min * REST_SPACING : min;
+        if (d2 >= want * want) continue;
+        if (d2 < 1e-6) { const a = ((u.id * 2654435761) >>> 0) / 4294967296 * 6.283; px += Math.cos(a) * 0.1; py += Math.sin(a) * 0.1; continue; }
+        const d = Math.sqrt(d2);
+        let w: number;
+        if (d >= min) w = 0.2 * (want - d) / d; // only too close for a resting rank
+        else {
+          // movers yield to those standing still; two movers share; two standing share
+          const vm = (bj & MOVING) !== 0;
+          const share = mov ? (vm ? 0.5 : 0.85) : (vm ? 0.12 : 0.5);
+          w = share * (min - d) / d;
+        }
+        px += dx * w; py += dy * w;
+      }
+    }
     if (px || py) {
       const m = Math.hypot(px, py);
-      if (m > 0.25) { px *= 0.25 / m; py *= 0.25 / m; }
+      if (m < 0.004) continue; // dead zone: a settled crowd stays put
+      const cap = mov ? 0.4 : 0.25;
+      if (m > cap) { px *= cap / m; py *= cap / m; }
       if (g.canStand(u.x + px, u.y + py, u.owner)) { u.x += px; u.y += py; }
       else if (g.canStand(u.x + px, u.y, u.owner)) u.x += px;
       else if (g.canStand(u.x, u.y + py, u.owner)) u.y += py;
+      sX[i] = u.x; sY[i] = u.y;
+      // a soldier walking into a crowd that keeps pushing him back is making no headway: count
+      // it as being stuck, so the path follower gives the goal up instead of treading water forever
+      if (mov && UNITS[u.type].military && (u.order?.t === 'move' || u.order?.t === 'amove') && Math.hypot(u.x - u.px, u.y - u.py) < 0.02) u.stuck += 2;
     }
   }
 }
