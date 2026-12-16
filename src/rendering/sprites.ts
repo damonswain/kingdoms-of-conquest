@@ -455,7 +455,8 @@ function drawMan(x: Ctx, type: string, color: string, rank: number, P: ManPose, 
   // cape for silver and gold veterans
   if (rank >= 2 && !L.robe) {
     x.fillStyle = rank === 3 ? shade(color, -0.12) : dark; x.beginPath(); x.moveTo(-4.4, shY + 0.8); x.quadraticCurveTo(-8 - P.sway, -3, -6.2 - P.sway * 1.6, 2.4); x.lineTo(-1.6, 1); x.closePath(); x.fill();
-    if (rank === 3) line(x, -6.2 - P.sway * 1.6, 2.4, -1.6, 1, rc, 0.8);
+    line(x, -6.2 - P.sway * 1.6, 2.4, -1.6, 1, rc, rank === 3 ? 1 : 0.8); // hem in the rank metal
+    line(x, -4.4, shY + 0.8, -6.2 - P.sway * 1.6, 2.4, shade(rc, -0.1), 0.6);
   }
   if (L.quiver) { line(x, -3.6, shY + 1, -5.4, -1.2, '#5a3f24', 2.4); line(x, -3.6, shY - 0.4, -2.8, shY - 2.6, '#e9e2cf', 0.7); line(x, -4.4, shY, -4.6, shY - 2.4, '#e9e2cf', 0.7); }
   x.restore();
@@ -565,7 +566,11 @@ function helm(x: Ctx, L: Look, color: string, rank: number, rc: string, type: st
   if (rank === 3 || type === 'royalKnight') {
     x.fillStyle = rank === 3 ? '#fff3b0' : color; x.beginPath(); x.moveTo(-1, -4.2); x.quadraticCurveTo(-6, -12.5, 2.8, -10.5); x.quadraticCurveTo(-0.4, -8.6, 1.1, -4.2); x.closePath(); x.fill();
     if (rank === 3) circ(x, -0.6, -9, 1.3, color);
-  } else if (rank === 2 && !['hood', 'none', 'hat'].includes(L.helm)) line(x, 0, -4.4, 0, -7.8, color, 1.8);
+  } else if (rank === 2 && !['hood', 'none', 'hat'].includes(L.helm)) {
+    // a white horsehair crest sweeping back: silver reads apart from plain steel at a glance
+    x.fillStyle = '#f4f6f8'; x.beginPath(); x.moveTo(1.2, -4.3); x.quadraticCurveTo(0.4, -9.2, -4.6, -8.4); x.quadraticCurveTo(-1.6, -7.2, -1.4, -4.1); x.closePath(); x.fill();
+    line(x, 1, -4.6, -3.6, -8.2, '#b9c0c9', 0.5);
+  }
 }
 
 /** A rider and his horse. */
