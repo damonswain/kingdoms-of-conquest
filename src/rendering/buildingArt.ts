@@ -199,7 +199,7 @@ function roofPlane(x: Ctx, b: Blk, f: V3[], col: string, kind: RoofKind, seed: n
   const big = () => { x.beginPath(); x.rect(-60, -Ls - 60, Le + 120, Ls + 120); };
   const k = kind === 'turf' ? 'turf' : kind === 'thatch' ? 'thatch' : 'tile';
   const tone = (lit - 0.45) * 0.55 - Math.max(0, n[0] / Math.hypot(n[0], n[1], n[2])) * 0.12;
-  roofing(x, big, -30, -Ls - 6, Le + 60, Ls + 12, col, seed, k, 0, tone);
+  roofing(x, big, -4, -Ls - 4, Le + 8, Ls + 8, col, seed, k, 0, tone); // the plane lies within [0, Le] x [-Ls, 0] in these coordinates
   if (kind === 'shingle') { x.strokeStyle = 'rgba(30,18,8,0.25)'; x.lineWidth = 0.5; for (let i = -10; i < Le + 30; i += 2.6) { x.beginPath(); x.moveTo(i, 6); x.lineTo(i, -Ls - 6); x.stroke(); } }
   if (tone < -0.05) { x.fillStyle = `rgba(14,12,30,${Math.min(0.4, -tone * 0.8)})`; x.fillRect(-60, -Ls - 60, Le + 120, Ls + 120); }
   x.restore();
