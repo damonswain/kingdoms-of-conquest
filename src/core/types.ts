@@ -20,8 +20,9 @@ export const H = 256;
 export const N = W * H;
 
 export type Order =
-  | { t: 'move'; x: number; y: number; gx: number; gy: number }
-  | { t: 'amove'; x: number; y: number; gx: number; gy: number }
+  | { t: 'move'; x: number; y: number; gx: number; gy: number; face?: number }
+  /** pace: most tiles per second while marching with a group (attack-move keeps to the main body's pace); face: which way to face on arrival. */
+  | { t: 'amove'; x: number; y: number; gx: number; gy: number; pace?: number; face?: number }
   | { t: 'attack'; id: number }
   | { t: 'hunt'; id: number }
   /** node = resource node id or farm building id (0 for a tree at tx,ty). phase 0 go, 1 work, 2 return */

@@ -42,6 +42,7 @@ export function approach(g: Game, u: Unit, x0: number, y0: number, x1: number, y
     if (fx >= 0 && g.canStand(fx, fy, u.owner)) {
       if (p.length === 0) p.push(fx, fy);
       else if (Math.abs(p[p.length - 2] - fx) < 1.6 && Math.abs(p[p.length - 1] - fy) < 1.6) { p[p.length - 2] = fx; p[p.length - 1] = fy; }
+      else toSlot(g, u, p, fx, fy);
     }
     u.path = p; u.pi = 0; u.gk = key; u.stuck = 0; u.solo = false;
   }
@@ -67,6 +68,26 @@ export function approach(g: Game, u: Unit, x0: number, y0: number, x1: number, y
     return false;
   }
   return u.pi >= p.length;
+}
+
+/**
+ * A group shares one path to the centre of its destination; each member's own formation slot
+ * replaces the end of it. The unit leaves the shared path at the earliest of its last few
+ * waypoints from which the slot is in a straight, clear line, so the group opens out into its
+ * ranks on the way in instead of walking to the centre and being pushed apart there. A slot
+ * hidden behind an obstacle keeps the old behaviour (the unit stops at the centre).
+ */
+function toSlot(g: Game, u: Unit, p: number[], fx: number, fy: number) {
+  let cut = -1;
+  for (let i = p.length - 2, k = 0; i >= 0 && k < 3; i -= 2, k++) {
+    if (!g.paths.lineClear(p[i], p[i + 1], fx, fy, u.owner)) break;
+    cut = i;
+  }
+  if (cut < 0) return;
+  // the last leg is short enough to go straight from where the unit stands
+  if (cut === 0 && Math.abs(p[0] - u.x) + Math.abs(p[1] - u.y) < 12 && g.paths.lineClear(u.x, u.y, fx, fy, u.owner)) { p.length = 0; p.push(fx, fy); return; }
+  p.length = cut + 2;
+  p.push(fx, fy);
 }
 
 /** Move towards a (possibly moving) point: straight when the line is clear, otherwise by path. */

@@ -232,6 +232,7 @@ function updateUnit(g: Game, u: Unit, dt: number, tick: number) {
     case 'move':
       if (approach(g, u, o.gx | 0, o.gy | 0, o.gx | 0, o.gy | 0, 0, step, o.x, o.y) || (stag && arrivedInCrowd(g, u, o.x, o.y))) {
         if (u.retreating) { u.retreating = false; u.noRetreat = true; }
+        if (o.face) u.face = o.face;
         done(u);
       }
       break;
@@ -240,7 +241,8 @@ function updateUnit(g: Game, u: Unit, dt: number, tick: number) {
         const id = pick(g, u, Math.max(st.range + 1.5, 6.5));
         if (id) { u.target = id; u.hx = u.x; u.hy = u.y; u.path = null; u.gk = -1; return; }
       }
-      if (approach(g, u, o.gx | 0, o.gy | 0, o.gx | 0, o.gy | 0, 0, step, o.x, o.y) || (stag && arrivedInCrowd(g, u, o.x, o.y))) done(u);
+      // marching with a group: no faster than its pace (see orderMove)
+      if (approach(g, u, o.gx | 0, o.gy | 0, o.gx | 0, o.gy | 0, 0, o.pace ? Math.min(step, o.pace * dt) : step, o.x, o.y) || (stag && arrivedInCrowd(g, u, o.x, o.y))) { if (o.face) u.face = o.face; done(u); }
       break;
     }
     case 'attack': {
