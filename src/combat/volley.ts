@@ -25,15 +25,22 @@ export function archerSteps(v: VolleySettings, capacity: number): number[] {
   return v.thresholds.map((t) => Math.max(1, Math.ceil(t * capacity - EPS)));
 }
 
+/** Villagers needed inside for one extra arrow, for buildings crewed by villagers (0 = this building is crewed by archers). */
+export const villagersPer = (v: VolleySettings, type: string) => Math.max(0, Math.floor(v.villagersPerArrow?.[type] ?? 0));
+
 /**
- * Arrows per attack. With the default thresholds (25/50/75/100%) this is exactly
- * 1 + floor(4 x archers / capacity), clamped to the building's base and maximum.
+ * Arrows per attack for `crew` eligible occupants. For archer-crewed buildings, with the
+ * default thresholds (25/50/75/100%), this is exactly 1 + floor(4 x archers / capacity).
+ * For villager-crewed buildings (the Town Center) it is 1 + floor(villagers / 5). Both are
+ * clamped to the building's base and maximum.
  */
-export function arrowCount(v: VolleySettings, type: string, archers: number, capacity: number): number {
+export function arrowCount(v: VolleySettings, type: string, crew: number, capacity: number): number {
   const { base, max } = arrowLimits(v, type);
-  if (max <= base || capacity <= 0 || archers <= 0) return base;
+  if (max <= base || capacity <= 0 || crew <= 0) return base;
+  const per = villagersPer(v, type);
+  if (per > 0) return Math.min(max, base + Math.floor(crew / per + EPS));
   let extra = 0;
-  for (const t of v.thresholds) if (archers >= t * capacity - EPS) extra++;
+  for (const t of v.thresholds) if (crew >= t * capacity - EPS) extra++;
   return Math.min(max, base + extra);
 }
 
@@ -48,23 +55,36 @@ export function garrisonArchers(g: Game, b: Building): number {
   for (const id of b.garrison) { const u = g.units.get(id); if (u && !u.dead && ok.includes(u.type)) n++; }
   return n;
 }
+/** Villagers inside a building. */
+export function garrisonVillagers(g: Game, b: Building): number {
+  let n = 0;
+  for (const id of b.garrison) { const u = g.units.get(id); if (u && !u.dead && u.type === 'villager') n++; }
+  return n;
+}
+/** The occupants that add arrows to this building: villagers in a Town Center, archers elsewhere. */
+export function volleyCrew(g: Game, b: Building): number {
+  return villagersPer(g.s.settings.garrison.volley, b.type) > 0 ? garrisonVillagers(g, b) : garrisonArchers(g, b);
+}
 
-/** Can garrisoned archers add arrows to this building at all? */
+/** Can garrisoned ARCHERS add arrows to this building? (False for the Town Center, which villagers crew.) */
 export function volleyCapable(g: Game, b: Building): boolean {
   if (!BUILDINGS[b.type].attack) return false;
-  const l = arrowLimits(g.s.settings.garrison.volley, b.type);
-  return l.max > l.base && garrisonCapacity(g, b) > 0;
+  const v = g.s.settings.garrison.volley, l = arrowLimits(v, b.type);
+  return l.max > l.base && villagersPer(v, b.type) === 0 && garrisonCapacity(g, b) > 0;
 }
 
 export function buildingArrows(g: Game, b: Building): number {
-  return arrowCount(g.s.settings.garrison.volley, b.type, garrisonArchers(g, b), garrisonCapacity(g, b));
+  return arrowCount(g.s.settings.garrison.volley, b.type, volleyCrew(g, b), garrisonCapacity(g, b));
 }
 
 export interface VolleyInfo {
   garrison: number;
+  /** Who adds arrows here. */
+  crew: 'archer' | 'villager';
+  /** Occupants that count towards arrows (archers, or villagers in a Town Center). */
   archers: number;
   capacity: number;
-  /** archers / capacity, 0..1 */
+  /** crew / capacity, 0..1 */
   occupancy: number;
   arrows: number;
   base: number;
@@ -74,17 +94,17 @@ export interface VolleyInfo {
   /** Damage of the whole volley now, and with every arrow unlocked. */
   volleyDamage: number;
   maxDamage: number;
-  /** Archers needed inside for the next arrow (0 when there is none to unlock). */
+  /** Crew needed inside for the next arrow (0 when there is none to unlock, or no room for that many). */
   nextAt: number;
   need: number;
-  /** Archers needed for each extra arrow this building can actually use. */
+  /** Crew needed for each extra arrow this building can actually reach. */
   steps: number[];
 }
 
 /** Rank damage multipliers behind each extra arrow (best archers first); empty unless the option is on. */
 function rankMults(g: Game, b: Building): number[] {
   const set = g.s.settings;
-  if (!set.garrison.volley.veteranDamage) return [];
+  if (!set.garrison.volley.veteranDamage || villagersPer(set.garrison.volley, b.type) > 0) return [];
   const ok = set.garrison.volley.eligible, out: number[] = [];
   for (const id of b.garrison) { const u = g.units.get(id); if (u && !u.dead && ok.includes(u.type)) out.push(set.veteran.atkMult[u.rank] ?? 1); }
   return out.sort((x, y) => y - x);
@@ -93,18 +113,23 @@ function rankMults(g: Game, b: Building): number[] {
 /** Everything the interface shows about a building's volley. */
 export function volleyInfo(g: Game, b: Building): VolleyInfo {
   const v = g.s.settings.garrison.volley;
-  const capacity = garrisonCapacity(g, b), archers = garrisonArchers(g, b);
+  const per = villagersPer(v, b.type);
+  const capacity = garrisonCapacity(g, b), archers = volleyCrew(g, b);
   const { base, max } = arrowLimits(v, b.type);
   const arrows = arrowCount(v, b.type, archers, capacity);
   const damage = buildingAttack(g, b);
-  const steps = max > base && capacity > 0 ? archerSteps(v, capacity).slice(0, max - base) : [];
+  let steps: number[] = [];
+  if (max > base && capacity > 0) {
+    steps = per > 0 ? Array.from({ length: max - base }, (_x, i) => (i + 1) * per).filter((n) => n <= capacity) : archerSteps(v, capacity).slice(0, max - base);
+  }
   const nextAt = steps[arrows - base] ?? 0;
   const ranks = rankMults(g, b);
   let volleyDamage = 0;
   for (let i = 0; i < arrows; i++) volleyDamage += i < base ? damage : damage * v.extraDamageMult * (ranks[i - base] ?? 1);
+  const reach = base + steps.length; // the most arrows this building can reach with the room it has
   return {
-    garrison: b.garrison.length, archers, capacity, occupancy: capacity > 0 ? Math.min(1, archers / capacity) : 0,
-    arrows, base, max, damage, volleyDamage, maxDamage: damage * (base + (max - base) * v.extraDamageMult),
+    garrison: b.garrison.length, crew: per > 0 ? 'villager' : 'archer', archers, capacity, occupancy: capacity > 0 ? Math.min(1, archers / capacity) : 0,
+    arrows, base, max: Math.max(arrows, Math.min(max, reach)), damage, volleyDamage, maxDamage: damage * (base + (Math.max(arrows, Math.min(max, reach)) - base) * v.extraDamageMult),
     nextAt, need: nextAt ? Math.max(0, nextAt - archers) : 0, steps,
   };
 }

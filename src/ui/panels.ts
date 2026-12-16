@@ -293,7 +293,7 @@ export function interfaceHtml(ui: UISettings): string {
 export function graphicsHtml(ui: UISettings): string {
   return `<div class="row"><label>Quality preset <select data-ui="gfx">${opt('low', 'Low', ui.gfx)}${opt('medium', 'Medium', ui.gfx)}${opt('high', 'High', ui.gfx)}${opt('custom', 'Custom', ui.gfx)}</select></label></div>
     <div class="advgrid">${uchk('sharp', ui.sharp, 'Sharp rendering on high-density (Retina) displays', 'Draws at the display\'s full resolution. Turn off if large battles feel slow.')}
-    ${uchk('shadows', ui.shadows, 'Shadows')}${uchk('envAnim', ui.envAnim, 'Environmental animations (water, wind in the trees, flags, smoke, windmills)')}
+    ${uchk('shadows', ui.shadows, 'Shadows')}${uchk('envAnim', ui.envAnim, 'Environmental animations (water, wind in the trees, flags, smoke, windmills, cloud shadows)')}
     ${uchk('particles', ui.particles, 'Particle effects (dust, sparks, debris)')}
     <label>Terrain detail <select data-ui="terrainDetail" data-num="1">${opt(0, 'Low', ui.terrainDetail)}${opt(1, 'Medium', ui.terrainDetail)}${opt(2, 'High', ui.terrainDetail)}</select></label>
     <label>Unit animation <select data-ui="unitAnim" data-num="1">${opt(0, 'Simple', ui.unitAnim)}${opt(1, 'Full', ui.unitAnim)}</select></label>

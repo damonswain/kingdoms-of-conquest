@@ -287,7 +287,7 @@ export class AudioEngine {
   world(name: string, dist = 0, pan = 0) {
     const ac = this.ac;
     if (!ac || ac.state !== 'running' || dist >= 1 || !this.cfg || this.cfg.muted) return;
-    const gaps: Record<string, number> = { hit: 55, bow: 60, volley: 140, chop: 110, mine: 120, hammer: 120, hoof: 90, farm: 400, death: 90, siege: 200, crash: 160 };
+    const gaps: Record<string, number> = { hit: 55, bow: 60, volley: 140, bell: 500, chop: 110, mine: 120, hammer: 120, hoof: 90, farm: 400, death: 90, siege: 200, crash: 160 };
     if (!this.limited(name, gaps[name] ?? 120)) return;
     const v = (1 - dist) * (1 - dist), t = ac.currentTime + 0.005;
     const out = ac.createStereoPanner(); out.pan.value = pan * 0.7; out.connect(this.sfxBus);
@@ -297,6 +297,9 @@ export class AudioEngine {
       case 'hit': // steel on steel: bright inharmonic ring and a scrape
         this.tone(out, t, 1700 * j, 1650 * j, 0.12, 0.07 * v, 'triangle'); this.tone(out, t, 2930 * j, 2800 * j, 0.09, 0.05 * v, 'square'); this.burst(out, t, 0.06, 0.14 * v, 3800, 1.2); break;
       case 'bow': this.burst(out, t, 0.11, 0.1 * v, 2400, 2, 'bandpass', -1700); this.tone(out, t, 190, 120, 0.07, 0.06 * v, 'triangle'); break;
+      case 'bell': // three strokes of a bronze bell: a struck fundamental with inharmonic partials that ring on
+        for (let i = 0; i < 3; i++) { const bt = t + i * 0.42; this.tone(out, bt, 523, 520, 1.5, 0.16 * v); this.tone(out, bt, 1046 * 1.19, 1046 * 1.185, 1.1, 0.07 * v); this.tone(out, bt, 523 * 2.76, 523 * 2.75, 0.7, 0.05 * v, 'triangle'); this.burst(out, bt, 0.03, 0.1 * v, 2600, 2); }
+        break;
       case 'volley': // several bows from one wall: one clear release and two fainter ones just behind it
         this.burst(out, t, 0.11, 0.1 * v, 2400, 2, 'bandpass', -1700); this.tone(out, t, 190, 120, 0.07, 0.06 * v, 'triangle');
         this.burst(out, t + 0.045, 0.1, 0.05 * v, 2150 * j, 2, 'bandpass', -1500); this.burst(out, t + 0.1, 0.1, 0.04 * v, 2650 * j, 2, 'bandpass', -1800); break;

@@ -1,6 +1,6 @@
 # Development status
 
-Last updated: 2026-12-14 (garrisoned archers add arrows to fortresses and castles)
+Last updated: 2026-12-14 (town bell; visual upgrade pass; garrisoned archers)
 
 ## Working
 
@@ -24,10 +24,43 @@ Added 2026-12-14 — **garrisoned archers**:
 - Defense advisor: optional **Staff defensive buildings** (off by default) with target occupancy, castle / fortress preference, maximum share of archers, and release-when-quiet or standing garrison.
 - New-game Advanced settings: maximum arrows per building, extra-arrow damage, spreading on/off, veteran option (off).
 
+Added 2026-12-14 — **the town bell**:
+
+- *Ring bell* at a Town Center (button on its first tab, `B` with it selected, action `tc.bell`; also works with nothing selected, on the Town Center nearest the last alarm). The owner's villagers within `settings.garrison.bellRadius` (24 tiles) run inside; overflow goes to another stronghold in reach. Each remembers its order, queue and advisor state (`u.bell`), and *All clear* (the same button) releases them and restores it. A manual order or a manual release drops a villager from the bell. Commands: `ringBell` / `allClear` in `src/core/commands.ts`.
+- The Town Center fires one arrow plus one per five villagers inside (`settings.garrison.volley.villagersPerArrow`, maximum 5; four with its normal capacity of 15). It is crewed by villagers only: archers add nothing there and are never stationed in it. Computer opponents get the same arrows whenever their villagers shelter.
+- HUD: the Town Center shows villagers inside, an occupancy bar with a mark at each five, arrows now and at most, and what the next arrow needs; rings spread from the tower while the bell is rung; a three-stroke bell sound (generated).
+- `tests/bell.test.ts` (31 tests): the arrow counts, real projectiles, soldiers not counting, castles unaffected, Great Halls, AI Town Centers, who answers the bell and who does not, the reach setting, the all clear restoring each villager's exact job with the economy advisor running, overflow, ringing twice, manual orders and releases, save and load, an older save, and the action and hotkey. Breaking the per-five rule, the villager-only rule, the restore, the radius and the manual-release rule each made tests fail. Checked in the browser: 11 villagers answered, the Town Center fired three arrows with ten inside, and after the all clear all ten were back at work. The bell sound has not been listened to.
+
+Added 2026-12-14 — **visual upgrade pass** (all art is still original and drawn in code; no image files, nothing copied from other games):
+
+- **Buildings** redrawn from shared materials (coursed masonry with uneven blocks, timber framing, tile / slate / thatch / turf roofing, cobbles) and structural pieces (hall, gabled wing, square and round towers, curtain wall, gateway). The castle is layered back to front: rear wall and roofed round towers, a stepped keep with a turret, side wall-walks, then the front curtain, gatehouse and two great round towers. The fortress has a keep inside four turrets; the watchtower has a battered base, a timber gallery and a pointed roof. Town Center, monastery (a chapel with its gable to the front), barracks and siege workshop gained gabled wings. Farms have ridged rows of green and ripe grain. Each civilization keeps its own walls, roofs and trim; owners show in banners, flags, shutters and awnings.
+- **Walls** join up: stone walls and palisades have east-west, north-south and corner pieces picked from their neighbours; gates are small gatehouses.
+- **Shadows**: every building casts a shadow made from its own silhouette, drawn in a pass before any building. Trees and units throw theirs to the same side.
+- **Terrain**: richer grass (dry meadow and lush regions, blade grain, darker clumps, shrubs), scattered bare earth, pebbly dirt, ground trodden bare for two tiles around buildings, and mountains drawn as clusters of faceted crags (large inside a range, boulders at its edge) instead of triangles.
+- **Trees and resources**: eleven tree kinds (oaks, beech, apple, birch, three conifers, poplar, golden ash) with layered, shaded foliage and taller trunks; gold is a rock pile with bright seams and nuggets; stone is pale quarry rock with dressed blocks; fuller berry bushes.
+- **Units**: a dark outline around every frame, shaded torsos and limbs, faces, belts, better horses (shaded barrel, head, hooves, bridle), and an idle breathing frame. Veterans add a hem, buckle, shield boss and saddle trim in their rank metal on top of the existing helmets, pauldrons, capes, plumes and Gold halo; faction colour stays on tunic, shield and caparison.
+- **Atmosphere**: softer fog edges with a cool veil over explored land, and slow cloud shadows (part of the environmental-animation setting).
+
+### How the visuals are made
+
+| Part | How it is drawn | Cached? | Easy to change | Performance-sensitive |
+|---|---|---|---|---|
+| Ground (grass, dirt, sand, rock, water) | Software shader per 16×16-tile chunk, `genBase` in `renderer.ts` | Yes, per chunk, two levels of detail | Colours and noise in `genBase` | Only when a chunk is first painted (budgeted per frame) |
+| Ground details (tufts, flowers, shrubs, stones, crags, bridges) | Canvas shapes on the chunk, `decor` / `crag` | With the chunk | Yes | No |
+| Buildings | Canvas shapes, `buildingArt.ts` from `materials.ts` | Yes, per type / civilization / colour / damage / wall piece | Yes: one `case` per building | No (one image per building per frame) |
+| Building shadows | Sheared silhouette of the structure layer, `sprites.ts` | Yes | `SHADOW_SHEAR`, `SHADOW_FLAT` | One extra image per building |
+| Flags, smoke, windmill sails, fire | Canvas shapes every frame, `renderer.ts` | No | Yes | Small; skipped when zoomed far out |
+| Units | Canvas shapes into atlases, `drawMan` / `drawHorse` / `drawSiege` in `sprites.ts` | Yes, per type / colour / rank / tool | `LOOKS` table and the draw functions | **Yes**: one image per unit per frame; never draw shapes per unit |
+| Trees | Canvas shapes, `treeSprite` | Yes, per kind and sway step | Yes | **Yes** up close (one image per tree per frame); baked into chunks when zoomed out |
+| Resource nodes | Canvas shapes, `nodeSprite` | Yes | Yes | No |
+| Fog of war | One texel per tile, blurred, scaled up | Until visibility changes | `updateFog` | Rebuilt only when the fog changes |
+| Minimap | Pixels from terrain, plus rectangles | Base every 3 s | Palette in `drawMinimap` | No |
+
 ## Verified
 
 - `npm run typecheck`: clean. `npm run build`: succeeds.
-- `npm test`: **259 tests in 10 files pass** (2026-12-14). `tests/volley.test.ts` (86 tests) covers the occupancy thresholds for both example capacities and the formula for every capacity from 1 to 90, real projectile counts, eligible and ineligible unit types, mixed garrisons, veterans counting once, arrow damage on impact, unchanged rate of fire, target spreading, single targets, soldiers before villagers, neutral and allied civilizations, kill attribution, immediate recalculation (leave, enter, death, upgrade, capacity technology and multiplier), healing while firing, save and load, a save without the new settings, AI castles and AI staffing, every option of the defense advisor's staffing, manual priority, and a 12-castle load test (0.25 ms per tick with all of them full and firing, against 0.16 ms empty). Deliberately breaking the threshold comparison, the auto-release exemption, the manual-release hold, the overkill check, the share cap and the nearest-enemy ordering each made tests fail.
+- `npm test`: **290 tests in 11 files pass** (2026-12-14, after the town bell; 259 before it). `tests/volley.test.ts` (86 tests) covers the occupancy thresholds for both example capacities and the formula for every capacity from 1 to 90, real projectile counts, eligible and ineligible unit types, mixed garrisons, veterans counting once, arrow damage on impact, unchanged rate of fire, target spreading, single targets, soldiers before villagers, neutral and allied civilizations, kill attribution, immediate recalculation (leave, enter, death, upgrade, capacity technology and multiplier), healing while firing, save and load, a save without the new settings, AI castles and AI staffing, every option of the defense advisor's staffing, manual priority, and a 12-castle load test (0.25 ms per tick with all of them full and firing, against 0.16 ms empty). Deliberately breaking the threshold comparison, the auto-release exemption, the manual-release hold, the overkill check, the share cap and the nearest-enemy ordering each made tests fail.
+- Visual upgrade, checked in the browser on 2026-12-14 at 1280×860 and 2× pixel density: every building for all four civilizations, three construction stages and two damage states, all wall pieces joined in a run with a corner and a gate, every unit type at all four ranks, a forest, mountains, gold and stone, zoom 0.5× / 1× / 2.6×, a new game with fog and the economy advisor building, and a 1,000-unit battle; no console errors. Drawing cost measured before and after on the same scenes: settlement 1.65 → 1.69 ms per frame, forest 0.87 → 0.91 ms, zoomed out 0.26 → 0.23 ms, battle 6.08 ms with 855 units on screen → 6.84 ms with 979 (about 7 µs per unit both times). Typecheck, all 259 tests and the production build pass; the script grew from 389 to 419 kB.
 - Checked in the browser on 2026-12-14 (test battlefield): a full castle loosing five separate arrows at five knights; the HUD readout and tooltip at 0, 10, 18 and 30 archers; the watchtower line; the Staff defensive buildings controls; the advisor sending 10 of 21 archers into the castle nearest the enemy and returning them to their posts afterwards; the new Advanced settings rows; no console errors; 60 fps. Not checked in the browser: a computer opponent doing it in a real match (headless test only), and the volley sound, which like all audio has not been listened to.
 - Before that: **173 tests in 9 files.** `tests/gathering.test.ts` (added 2026-12-13) covers the gatherer fixes below, including 21-minute runs of 24 villagers on four maps with no villager idle or stalled.
 - Earlier suites: New in this update: the resource manager (priorities, reservations, reserves), economy automation (villager targets, custom allocation, depleted deposits, permissions), manual overrides and manual units, pause / disable, army production in all three modes, replacement rules, unit-line upgrades, reserves versus the age advisor, research and age limits, campaign start / targeting / diplomacy halt / retarget / minimum size, veteran protection, defense response and return to posts, marked areas, repeat production, shared orders, rally modes, save/load of automation and a version-1 save migration, hotkey profiles, contexts, conflicts, persistence, and action behaviour (including "farm shortcut goes straight to placement"). `tests/autopilot.test.ts` runs a kingdom entirely on advisors for 40 game minutes against an Easy opponent: it reached the Castle Age at 14 minutes and defeated the opponent at about 27, and its resource ledger balanced exactly (stock = start + gathered − spent).
@@ -65,6 +98,9 @@ A villager now goes idle only when nothing of that resource is left within reach
 
 ## Known limitations
 
+- Visuals: the art is still shapes drawn in code, in a front-and-slightly-above view on a square grid — it is not painted or isometric. Buildings have one design per civilization and do not change with the age. Gates always face the viewer, even in a north-south wall. Unit animation is the same ten poses as before plus one breathing frame; there is no separate run, and villagers share one work motion for chopping, mining and farming (the tool changes). Damage shows as scorch marks, cracks, holes and fire in two steps rather than three. The interface (panels, buttons, minimap frame) was not restyled. Not checked: Safari and Firefox, and frame rate in a normal browser window (the preview pane caps near 30 fps).
+
+- Town bell: villagers called in while their Town Center is then destroyed come out idle rather than returning to work. A bell does not ring itself and the all clear is never automatic. Computer opponents do not ring a bell as such; the Hard and Expert ones already send villagers to shelter, which earns the same arrows.
 - Garrisoned archers: the overkill check looks only at the arrows of the volley being fired, not at arrows already in the air. Auto-release sends healed archers out of a building unless the Defense advisor or the AI stationed them there. Computer opponents man strongholds only while an enemy is near (no standing garrisons), and Easy opponents never do. Selecting an enemy stronghold still shows only its name and health.
 
 - Villagers do not switch to a different resource when theirs runs out, and do not look beyond 40 tiles or into unexplored land; they stand idle with a message instead.
@@ -73,13 +109,14 @@ A villager now goes idle only when nothing of that resource is left within reach
 - Automated wall building lays a full palisade ring around the main Town Center (only if you tick it).
 - The economy advisor does not build markets, trade or fish, and villagers still pile onto one bush or tree.
 - Computer opponents do not use the new campaign logic and still ignore fog when choosing targets (they do share the stronghold-staffing code with the Defense advisor).
-- Trees sway in three steps rather than smoothly; there is no separate running animation.
-- The top-down ¾ view and procedural art are more detailed than before but are still simple shapes, not painted sprites.
+- Trees sway in three steps rather than smoothly.
 - The music is a single song on repeat: it no longer changes with exploration or battle, and the “Dynamic music” setting was removed with the generated music. Sound effects are synthesised; see the note above about not having been listened to.
 - Some ⌘ shortcuts are taken by the browser or macOS. `Esc` and arrow keys cannot be rebound.
 - One map; no naval units.
 
 ## Recommended next steps
+
+Visual next steps, in order of effect: age-specific building looks (wooden Dark Age, stone Castle Age); distinct chopping, mining and farming motions and a run cycle; water with banks, shallows and animated ripples; roads that form between buildings; gates that turn with their wall; seasonal or civilization-specific ground props; a matching restyle of the HUD frames and minimap.
 
 1. Listen to the song against the effects and adjust the default music volume; add more songs if one on repeat wears thin.
 2. Play full matches with different advisor combinations; tune campaign retreat odds and economy weights.

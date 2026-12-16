@@ -221,6 +221,23 @@ def({ id: 'queue.repeat', name: 'Toggle repeat production', desc: 'Keep producin
 def({ id: 'queue.cancelLast', name: 'Cancel the last queued item', group: 'Unit production', ctx: BLD,
   check: (app) => (app.selBuildings().some((b) => b.queue.length) ? '' : 'Nothing is queued here.'),
   run: (app) => { const g = G(app); const b = app.selBuildings().filter((x) => x.queue.length).sort((x, y) => y.queue.length - x.queue.length)[0]; cmd.cancelQueue(g, b, b.queue.length - 1); } });
+/** The Town Centers a bell command applies to: the selected ones, else the one nearest the last alarm (or the first). */
+function bellTowers(app: App): Building[] {
+  const g = G(app);
+  const sel = app.selBuildings().filter((b) => b.type === 'townCenter' && b.progress >= 1);
+  if (sel.length) return sel;
+  const all = g.s.buildings.filter((b) => b.owner === 0 && b.type === 'townCenter' && b.progress >= 1);
+  if (all.length < 2 || !g.alarm) return all.slice(0, 1);
+  const a = g.alarm;
+  return [all.slice().sort((p, q) => Math.hypot(p.x - a.x, p.y - a.y) - Math.hypot(q.x - a.x, q.y - a.y))[0]];
+}
+def({ id: 'tc.bell', name: 'Ring the town bell / sound the all clear', desc: 'Nearby villagers run into the Town Center, where every five of them add an arrow to its fire. Ring again to send them back to work.', group: 'Unit production', ctx: ['townCenter', 'global'], keys: { townCenter: 'B' }, icon: '♜',
+  check: (app) => (bellTowers(app).length ? '' : 'You need a finished Town Center.'),
+  run: (app) => {
+    const g = G(app), tcs = bellTowers(app);
+    if (tcs.some((b) => b.bell)) { let n = 0; for (const b of tcs) if (b.bell) n += cmd.allClear(g, b); app.note(n ? `All clear: ${n} villager${n === 1 ? '' : 's'} return${n === 1 ? 's' : ''} to work.` : 'All clear.', 'good'); }
+    else { let n = 0; for (const b of tcs) n += cmd.ringBell(g, b); app.note(n ? `The bell rings: ${n} villager${n === 1 ? '' : 's'} run${n === 1 ? 's' : ''} for the Town Center.` : 'The bell rings, but no villagers are near.', n ? 'info' : 'bad'); }
+  } });
 def({ id: 'age.advance', name: 'Advance to the next age', group: 'Unit production', ctx: ['townCenter', 'global'], keys: { townCenter: 'G' }, icon: '⇧',
   check: (app) => {
     const g = G(app), p = g.human;

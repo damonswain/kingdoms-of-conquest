@@ -12,7 +12,7 @@ import { UNITS, unitRadius } from '../config/units';
 import { BUILDINGS } from '../config/buildings';
 import { RANK_COLORS, RANK_NAMES } from '../config/veterans';
 import { unitStats, buildingMaxHp } from '../entities/stats';
-import { unitAtlas, buildingSprite, buildingMeta, constructionSprite, nodeSprite, treeSprite, groundPlant, carrySprite, shadowBlob, shade, UCELL, UFEET, BTOP, TREE_W, TREE_H } from './sprites';
+import { unitAtlas, buildingSprite, buildingShadow, buildingMeta, constructionSprite, nodeSprite, treeSprite, groundPlant, carrySprite, shadowBlob, shade, UCELL, UFEET, BTOP, SHADOW_PAD, TREE_W, TREE_H, TREE_FOOT } from './sprites';
 import { hash2 } from '../core/rng';
 
 export const TILE = 32;
@@ -63,8 +63,9 @@ const sstep = (a: number, b: number, v: number) => { const t = v <= a ? 0 : v >=
 function treeLook(wx: number, wy: number) {
   const h1 = hash2(wx, wy, 11), h2 = hash2(wx, wy, 12), h3 = hash2(wx, wy, 13);
   const pine = nz(wx * 0.09 + 3, wy * 0.09 + 8) + (h1 - 0.5) * 0.3 > 0.58;
-  const v = pine ? 6 + ((h2 * 3) | 0) : h3 < 0.07 ? 5 : (h2 * 5) | 0;
-  return { v, ox: (h2 - 0.5) * 11, oy: (h3 - 0.5) * 8, s: 0.84 + h1 * 0.36 };
+  let v = pine ? 6 + ((h2 * 3) | 0) : h3 < 0.07 ? 5 : h3 < 0.13 ? 9 : h3 > 0.94 ? 10 : (h2 * 5) | 0;
+  if (v === 4 && h1 > 0.22) v = 1; // apple trees are a rare find
+  return { v, ox: (h2 - 0.5) * 12, oy: (h3 - 0.5) * 9, s: 0.86 + h1 * 0.36 };
 }
 
 export class Renderer {
@@ -145,9 +146,19 @@ export class Renderer {
       const i = wy * W + wx, k = gy * G + gx, t = terrain[i];
       fw[k] = t === T_WATER || t === T_BRIDGE ? 1 : 0; fs[k] = t === T_SHALLOW ? 1 : 0; fm[k] = t === T_MOUNTAIN ? 1 : 0;
       fd[k] = t === T_DIRT ? 1 : 0; fa[k] = t === T_SAND ? 1 : 0; ff[k] = forest[i] ? 1 : 0; fh[k] = sh[i] / 255;
-      // ground worn bare by buildings (fields and walls leave the grass alone)
-      const b = g.tileB[i] ? g.buildings.get(g.tileB[i]) : undefined;
-      fn[k] = b && !BUILDINGS[b.type].wall && !BUILDINGS[b.type].walkable ? 1 : 0;
+      // ground worn bare by buildings and trodden for a tile or two around them (fields and walls leave the grass alone)
+      let worn = 0;
+      for (let dy = -2; dy <= 2 && worn < 1; dy++) for (let dx = -2; dx <= 2; dx++) {
+        const qx = wx + dx, qy = wy + dy;
+        if (qx < 0 || qy < 0 || qx >= W || qy >= H) continue;
+        const id = g.tileB[qy * W + qx];
+        if (!id) continue;
+        const b = g.buildings.get(id);
+        if (!b || BUILDINGS[b.type].wall || BUILDINGS[b.type].walkable) continue;
+        const d = Math.max(Math.abs(dx), Math.abs(dy)), v = d === 0 ? 1 : d === 1 ? 0.62 : 0.3;
+        if (v > worn) worn = v;
+      }
+      fn[k] = worn;
     }
     const d = this.baseImg.data;
     for (let py = 0; py < BR; py++) {
@@ -179,26 +190,32 @@ export class Renderer {
           const foam = (1 - sstep(0.5, 0.6, water)) * 0.55;
           r += (196 - r) * foam; gg += (222 - gg) * foam; b += (226 - b) * foam;
         } else if (mv > 0.5) {
-          const strata = Math.sin(v * 5.5 + n1 * 4) * 8 + (n2 - 0.5) * 26 + gr;
-          const edge = Math.min(1, 0.8 + (mv - 0.5) * 2);
-          r = (108 + strata) * edge; gg = (104 + strata) * edge; b = (98 + strata * 0.9) * edge;
+          const strata = Math.sin(v * 5.5 + n1 * 4) * 6 + (n2 - 0.5) * 24 + gr;
+          const edge = Math.min(1, 0.82 + (mv - 0.5) * 2);
+          r = (112 + strata) * edge; gg = (104 + strata) * edge; b = (92 + strata * 0.9) * edge;
         } else {
           const dv = fd[k] * w00 + fd[k + 1] * w10 + fd[k + G] * w01 + fd[k + G + 1] * w11;
           const av = fa[k] * w00 + fa[k + 1] * w10 + fa[k + G] * w01 + fa[k + G + 1] * w11;
           const fv = ff[k] * w00 + ff[k + 1] * w10 + ff[k + G] * w01 + ff[k + G + 1] * w11;
           const nv = fn[k] * w00 + fn[k + 1] * w10 + fn[k + G] * w01 + fn[k + G + 1] * w11;
           const hv = fh[k] * w00 + fh[k + 1] * w10 + fh[k + G] * w01 + fh[k + G + 1] * w11;
-          // grass: broad lighter and darker patches, dry and lush regions, fine grain
-          r = 88 + (n2 - 0.5) * 34; gg = 142 + (n2 - 0.5) * 30; b = 60 + (n2 - 0.5) * 16;
-          if (n4 > 0.6) { const q = (n4 - 0.6) * 2.2; r += 36 * q; gg += 14 * q; b += 4 * q; } else if (n4 < 0.35) { const q = (0.35 - n4) * 2; r -= 14 * q; gg -= 4 * q; b -= 6 * q; }
-          const s = (hv - 0.5) * 18; r += s; gg += s; b += s * 0.6;
-          if (fv > 0.05) { const q = Math.min(1, fv) * 0.6; r += (62 - r) * q; gg += (92 - gg) * q; b += (46 - b) * q; }
-          r += gr; gg += gr; b += gr * 0.7;
+          // grass: broad lighter and darker patches, dry meadow and lush regions, blades and speckle
+          r = 92 + (n2 - 0.5) * 32; gg = 133 + (n2 - 0.5) * 32; b = 57 + (n2 - 0.5) * 16;
+          if (n4 > 0.56) { const q = Math.min(1, (n4 - 0.56) * 3); r += 36 * q; gg += 12 * q; b -= 3 * q; } else if (n4 < 0.4) { const q = Math.min(1, (0.4 - n4) * 2.6); r -= 20 * q; gg -= 8 * q; b -= 5 * q; }
+          const s = (hv - 0.5) * 20; r += s; gg += s; b += s * 0.6;
+          if (fv > 0.05) { const q = Math.min(1, fv) * 0.62; r += (58 - r) * q; gg += (86 - gg) * q; b += (44 - b) * q; }
+          const blades = (nz(gxp * 0.33 + 90, gyp * 1.25 + 33) - 0.5) * 12;
+          r += gr + blades * 0.7; gg += gr + blades; b += (gr + blades) * 0.6;
+          // patches of bare earth break up the meadow
+          const bare = sstep(0.6, 0.76, nz(gxp * 0.041 + 200, gyp * 0.041 + 77) * 0.72 + n1 * 0.28) * (1 - Math.min(1, fv * 2));
           // dirt roads and worn ground, with a trampled fringe
-          const dd = dv + nv * 0.55 + (n1 - 0.5) * 0.3;
-          const kd = sstep(0.34, 0.62, dd);
-          if (kd > 0) { const m2 = (n2 - 0.5); r += (150 + m2 * 26 + gr - r) * kd; gg += (122 + m2 * 22 + gr - gg) * kd; b += (82 + m2 * 14 + gr * 0.6 - b) * kd; }
-          const fringe = sstep(0.2, 0.34, dd) * (1 - kd); r += 10 * fringe; gg -= 6 * fringe;
+          const dd = dv + nv * 0.62 + bare * 0.3 + (n1 - 0.5) * 0.32;
+          const kd = sstep(0.32, 0.6, dd);
+          if (kd > 0) {
+            const m2 = (n2 - 0.5), peb = n3 > 0.78 ? 14 : n3 < 0.2 ? -12 : 0;
+            r += (152 + m2 * 30 + gr + peb - r) * kd; gg += (122 + m2 * 26 + gr + peb - gg) * kd; b += (80 + m2 * 16 + gr * 0.6 + peb * 0.8 - b) * kd;
+          }
+          const fringe = sstep(0.18, 0.32, dd) * (1 - kd); r += 14 * fringe; gg -= 5 * fringe; b -= 6 * fringe;
           const ks = sstep(0.36, 0.6, av + (n1b - 0.5) * 0.25);
           if (ks > 0) { r += (204 + gr - r) * ks; gg += (188 + gr - gg) * ks; b += (138 + gr * 0.6 - b) * ks; }
           const km = sstep(0.22, 0.5, mv);
@@ -227,16 +244,13 @@ export class Renderer {
       const h1 = hash2(wx, wy, 31), h2 = hash2(wx, wy, 32), h3 = hash2(wx, wy, 33);
       const inside = tx >= 0 && ty >= 0 && tx < CH && ty < CH;
       if (t === T_MOUNTAIN) {
-        // overlapping peaks of different sizes, lit from the upper left
-        if (h1 < 0.78) {
-          const s = 22 + h2 * 18, bx = px + 16 + (h3 - 0.5) * 14, by = py + 28 + (h1 - 0.4) * 8, lean = (h2 - 0.5) * 8;
-          x.fillStyle = 'rgba(0,0,0,0.2)'; x.beginPath(); x.ellipse(bx + 3, by, s * 0.68, s * 0.16, 0, 0, 6.3); x.fill();
-          const ax = bx + lean, ay = by - s * 0.98;
-          x.fillStyle = '#958f86'; x.beginPath(); x.moveTo(bx - s * 0.64, by); x.lineTo(ax, ay); x.lineTo(bx + s * 0.1, by); x.closePath(); x.fill();
-          x.fillStyle = '#625d57'; x.beginPath(); x.moveTo(ax, ay); x.lineTo(bx + s * 0.64, by); x.lineTo(bx + s * 0.1, by); x.closePath(); x.fill();
-          x.fillStyle = 'rgba(255,255,255,0.1)'; x.beginPath(); x.moveTo(bx - s * 0.64, by); x.lineTo(ax, ay); x.lineTo(bx - s * 0.3, by); x.closePath(); x.fill();
-          x.strokeStyle = 'rgba(40,36,32,0.35)'; x.lineWidth = 0.8; x.beginPath(); x.moveTo(ax, ay); x.lineTo(bx + s * 0.02 + (h3 - 0.5) * 4, by - s * 0.45); x.lineTo(bx + s * 0.1, by); x.stroke();
-          if (s > 29) { x.fillStyle = '#f1f3f5'; x.beginPath(); x.moveTo(ax, ay); x.lineTo(ax - s * 0.2, ay + s * 0.3); x.lineTo(ax - s * 0.06, ay + s * 0.24); x.lineTo(ax + s * 0.03, ay + s * 0.33); x.lineTo(ax + s * 0.12, ay + s * 0.25); x.lineTo(ax + s * 0.2, ay + s * 0.31); x.closePath(); x.fill(); x.fillStyle = 'rgba(120,130,150,0.35)'; x.beginPath(); x.moveTo(ax, ay); x.lineTo(ax + s * 0.2, ay + s * 0.31); x.lineTo(ax + s * 0.12, ay + s * 0.25); x.lineTo(ax + s * 0.03, ay + s * 0.33); x.closePath(); x.fill(); }
+        // crags: big ones deep in the range, boulders along its edge, all lit from the upper left
+        const deep = (T(wx - 1, wy) === T_MOUNTAIN ? 1 : 0) + (T(wx + 1, wy) === T_MOUNTAIN ? 1 : 0) + (T(wx, wy - 1) === T_MOUNTAIN ? 1 : 0) + (T(wx, wy + 1) === T_MOUNTAIN ? 1 : 0);
+        const n = deep === 4 ? 2 : 1 + (h1 > 0.6 ? 1 : 0);
+        for (let q = 0; q < n; q++) {
+          const a1 = hash2(wx, wy, 34 + q), a2 = hash2(wx, wy, 37 + q), a3 = hash2(wx, wy, 41 + q);
+          const sz = (deep === 4 ? 16 + a1 * a1 * 20 : deep >= 2 ? 10 + a1 * 9 : 6 + a1 * 6) * (q ? 0.66 : 1);
+          this.crag(x, px + 6 + a2 * 20, py + 16 + a3 * 14, sz, wx * 131 + wy * 17 + q);
         }
         continue;
       }
@@ -279,6 +293,9 @@ export class Renderer {
           const col = ['#f4f1e4', '#f0d04a', '#c98ad8', '#e8705a'][(nz(wx * 0.05, wy * 0.05) * 4) | 0] ?? '#f4f1e4';
           for (let k2 = 0; k2 < (det === 2 ? 4 : 2); k2++) { const fx2 = px + 3 + hash2(wx, wy, 80 + k2) * 26, fy2 = py + 4 + hash2(wx, wy, 84 + k2) * 24; x.fillStyle = 'rgba(40,90,30,0.5)'; x.fillRect(fx2 - 0.3, fy2, 0.7, 2.4); x.fillStyle = col; x.beginPath(); x.arc(fx2, fy2, 1.25, 0, 6.3); x.fill(); x.fillStyle = 'rgba(255,255,255,0.5)'; x.fillRect(fx2 - 0.4, fy2 - 0.5, 0.7, 0.7); }
         }
+        // now and then a low shrub, or a clump of darker sward
+        if (det === 2 && h3 > 0.955) { const bx2 = px + 8 + h1 * 16, by2 = py + 12 + h2 * 14; x.fillStyle = 'rgba(0,0,0,0.2)'; x.beginPath(); x.ellipse(bx2 + 2, by2 + 2.6, 6, 2.4, 0, 0, 6.3); x.fill(); for (const [ox2, oy2, rr, cc] of [[0, 0, 4.6, '#3c7a32'], [-3.6, 1.2, 3.2, '#356e2e'], [3.6, 1, 3.4, '#356e2e'], [-1, -2.2, 3, '#4f9440'], [2, -1.6, 2.2, '#63a84c']] as [number, number, number, string][]) { x.fillStyle = cc; x.beginPath(); x.arc(bx2 + ox2, by2 + oy2, rr, 0, 6.3); x.fill(); } }
+        else if (h3 < 0.1) { x.fillStyle = 'rgba(40,84,34,0.22)'; x.beginPath(); x.ellipse(px + 6 + h1 * 20, py + 8 + h2 * 16, 5 + h1 * 4, 2.6 + h2 * 2, h3 * 30, 0, 6.3); x.fill(); }
         // the odd stone
         if (h2 < 0.035) { const rx = px + 8 + h3 * 16, ry = py + 10 + h1 * 14, rs = 2.4 + h3 * 2.6; x.fillStyle = 'rgba(0,0,0,0.22)'; x.beginPath(); x.ellipse(rx + 1.4, ry + 1.2, rs * 1.1, rs * 0.55, 0, 0, 6.3); x.fill(); x.fillStyle = '#8e8f8c'; x.beginPath(); x.moveTo(rx - rs, ry + rs * 0.5); x.lineTo(rx - rs * 0.6, ry - rs * 0.6); x.lineTo(rx + rs * 0.3, ry - rs * 0.8); x.lineTo(rx + rs, ry + rs * 0.5); x.closePath(); x.fill(); x.fillStyle = 'rgba(255,255,255,0.28)'; x.beginPath(); x.moveTo(rx - rs * 0.6, ry - rs * 0.6); x.lineTo(rx + rs * 0.3, ry - rs * 0.8); x.lineTo(rx - rs * 0.1, ry); x.closePath(); x.fill(); }
       } else if (t === T_DIRT) {
@@ -292,6 +309,33 @@ export class Renderer {
         } else if (h2 < 0.2) { x.fillStyle = 'rgba(150,135,95,0.5)'; x.beginPath(); x.ellipse(px + 6 + h3 * 20, py + 6 + h1 * 20, 1.8, 1.1, 0, 0, 6.3); x.fill(); }
       }
     }
+  }
+
+  /** One rock outcrop: an irregular faceted boulder with a lit face, a shaded face and a shadow. */
+  private crag(x: CanvasRenderingContext2D, cx: number, by: number, sz: number, seed: number) {
+    const h = (k: number) => hash2(seed, k, 77);
+    const tall = sz * (0.95 + h(1) * 0.5), w = sz * (0.9 + h(2) * 0.3);
+    const px = cx + (h(3) - 0.5) * w * 0.5, py = by - tall; // the peak
+    // outline, clockwise from the left foot
+    const L = [cx - w, by - tall * 0.08], LS = [cx - w * (0.72 + h(4) * 0.16), by - tall * (0.42 + h(5) * 0.2)], RS = [cx + w * (0.62 + h(6) * 0.2), by - tall * (0.36 + h(7) * 0.2)], R = [cx + w, by - tall * 0.04];
+    const KN = [px + w * (0.18 + h(8) * 0.2), py + tall * (0.1 + h(9) * 0.12)]; // a shoulder beside the peak
+    const mid = [cx + (h(10) - 0.5) * w * 0.3, by + sz * 0.12];
+    x.fillStyle = 'rgba(0,0,0,0.26)'; x.beginPath(); x.ellipse(cx + w * 0.35, by + sz * 0.06, w * 1.15, sz * 0.24, 0, 0, 6.3); x.fill();
+    const face = (pts: number[][], col: string) => { x.fillStyle = col; x.beginPath(); x.moveTo(pts[0][0], pts[0][1]); for (let i = 1; i < pts.length; i++) x.lineTo(pts[i][0], pts[i][1]); x.closePath(); x.fill(); };
+    const tone = h(11);
+    const base = tone > 0.5 ? [148, 140, 126] : [136, 132, 124];
+    const c = (f: number) => `rgb(${Math.round(base[0] * f)},${Math.round(base[1] * f)},${Math.round(base[2] * f)})`;
+    face([L, LS, [px, py], KN, RS, R, mid], c(0.86));
+    face([L, LS, [px, py], [cx - w * 0.12, by - tall * 0.3], [cx - w * 0.3, by + sz * 0.06]], c(1.12)); // lit face
+    face([[px, py], KN, RS, R, mid, [cx - w * 0.12, by - tall * 0.3]], c(0.62)); // shaded face
+    face([[px, py], KN, [cx + w * 0.2, by - tall * 0.34], [cx - w * 0.12, by - tall * 0.3]], c(0.78));
+    face([LS, [px, py], [px - w * 0.06, py + tall * 0.2], [cx - w * 0.5, by - tall * 0.3]], c(1.3)); // the brightest plane, under the peak
+    x.strokeStyle = 'rgba(40,34,28,0.4)'; x.lineWidth = 0.8;
+    x.beginPath(); x.moveTo(px, py); x.lineTo(cx - w * 0.12, by - tall * 0.3); x.lineTo(mid[0] - w * 0.1, by + sz * 0.02); x.stroke();
+    if (sz > 11) { x.beginPath(); x.moveTo(cx + w * 0.2, by - tall * 0.34); x.lineTo(cx + w * 0.46, by - tall * 0.08); x.moveTo(cx - w * 0.5, by - tall * 0.3); x.lineTo(cx - w * 0.62, by - tall * 0.06); x.stroke(); }
+    // grass and scree at the foot
+    x.fillStyle = 'rgba(78,112,52,0.75)'; for (let i = 0; i < 4; i++) { const gx = cx - w + h(20 + i) * w * 2, gy = by + sz * 0.02 + h(30 + i) * sz * 0.12; x.fillRect(gx, gy - 2.4, 1, 2.6); x.fillRect(gx + 1.4, gy - 1.8, 1, 2); }
+    x.fillStyle = c(0.9); for (let i = 0; i < 3; i++) { x.beginPath(); x.ellipse(cx - w * 1.1 + h(40 + i) * w * 2.4, by + sz * 0.1 + h(50 + i) * 3, 1.3 + h(60 + i) * 1.4, 0.9 + h(61 + i), 0, 0, 6.3); x.fill(); }
   }
 
   private chunkSig(g: Game, now: number) {
@@ -334,11 +378,11 @@ export class Renderer {
     if (far) {
       // zoomed out, trees are part of the picture (including the row beyond each edge so crowns are not cut)
       const s = g.s;
-      for (let ty = -1; ty <= CH + 1; ty++) for (let tx = -1; tx <= CH; tx++) {
+      for (let ty = -1; ty <= CH + 2; ty++) for (let tx = -2; tx <= CH; tx++) {
         const wx = cx * CH + tx, wy = cy * CH + ty;
         if (wx < 0 || wy < 0 || wx >= W || wy >= H) continue;
         const k = s.treeKind[wy * W + wx];
-        if (k === 1) { const L = treeLook(wx, wy); x.drawImage(treeSprite(L.v, 0, this.gfx.shadows), tx * TILE + 16 + L.ox - 24 * L.s, ty * TILE + 26 + L.oy - 58 * L.s, TREE_W * L.s, TREE_H * L.s); }
+        if (k === 1) { const L = treeLook(wx, wy); x.drawImage(treeSprite(L.v, 0, this.gfx.shadows), tx * TILE + 16 + L.ox - TREE_FOOT.x * L.s, ty * TILE + 26 + L.oy - TREE_FOOT.y * L.s, TREE_W * L.s, TREE_H * L.s); }
         else if (k) x.drawImage(groundPlant(k, this.gfx.shadows), tx * TILE, ty * TILE, TILE, TILE);
       }
       this.farDirty.delete(key);
@@ -354,7 +398,7 @@ export class Renderer {
     this.fogVer = g.fogVersion;
     const vis = g.visible, exp = g.s.explored;
     const a = this.fogA, t = this.fogB;
-    const UNSEEN = 1, SHROUD = 0.46;
+    const UNSEEN = 1, SHROUD = 0.44;
     if (!this.gfx.fogSmooth) { for (let i = 0; i < N; i++) a[i] = vis[i] ? 0 : exp[i] ? SHROUD : UNSEEN; }
     else {
       // push the edge one tile outwards first so that nothing currently visible is dimmed, then soften it
@@ -367,13 +411,14 @@ export class Renderer {
         }
         a[i] = v ? 0 : e ? SHROUD : UNSEEN;
       }
-      for (let pass = 0; pass < 2; pass++) {
+      for (let pass = 0; pass < 3; pass++) {
         for (let y = 0; y < H; y++) { const r = y * W; for (let x = 0; x < W; x++) { const l = x > 0 ? a[r + x - 1] : a[r + x], rr = x < W - 1 ? a[r + x + 1] : a[r + x]; t[r + x] = (l + a[r + x] * 2 + rr) * 0.25; } }
         for (let y = 0; y < H; y++) { const r = y * W; for (let x = 0; x < W; x++) { const u = y > 0 ? t[r + x - W] : t[r + x], d2 = y < H - 1 ? t[r + x + W] : t[r + x]; a[r + x] = (u + t[r + x] * 2 + d2) * 0.25; } }
       }
     }
     const img = this.fogCtx.createImageData(W, H), d = img.data;
-    for (let i = 0; i < N; i++) { d[i * 4] = 7; d[i * 4 + 1] = 9; d[i * 4 + 2] = 14; d[i * 4 + 3] = a[i] * 255; }
+    // unexplored land is near-black; land seen before lies under a cool blue-grey veil
+    for (let i = 0; i < N; i++) { const q = Math.min(1, Math.max(0, (a[i] - SHROUD) / (UNSEEN - SHROUD))); d[i * 4] = 16 - 10 * q; d[i * 4 + 1] = 22 - 14 * q; d[i * 4 + 2] = 36 - 24 * q; d[i * 4 + 3] = a[i] * 255; }
     this.fogCtx.putImageData(img, 0, 0);
   }
 
@@ -477,10 +522,22 @@ export class Renderer {
     }
     list.sort((a, b) => a.y - b.y);
     this.drawn = list.length;
+    // cast shadows go down first, so a building's shadow lies on the ground and never on its neighbour
+    if (gfx.shadows && ts >= 13) {
+      ctx.globalAlpha = 0.3;
+      for (const e of list) {
+        const b = e.b;
+        if (!b || b.progress < 1) continue;
+        const cfg = BUILDINGS[b.type];
+        if (cfg.wall || cfg.walkable) continue;
+        ctx.drawImage(buildingShadow(b.type, s.players[b.owner].civ), sx(b.x), sy(b.y) - BTOP * k, (b.w * TILE + SHADOW_PAD) * k, (b.h * TILE + BTOP) * k);
+      }
+      ctx.globalAlpha = 1;
+    }
     let li = 0;
     const flush = (limit: number) => { while (li < list.length && list[li].y < limit) { const e = list[li++]; if (e.b) this.drawBuilding(g, e.b, o, sx, sy, ts, anim, colors); else this.drawUnit(g, e.u!, e.y, o, sx, sy, ts, alpha, anim, colors); } };
     if (!farLod) {
-      const tx0 = Math.max(0, vx0 - 1), tx1 = Math.min(W - 1, vx1 + 1), ty1 = Math.min(H - 1, vy1 + 2);
+      const tx0 = Math.max(0, vx0 - 2), tx1 = Math.min(W - 1, vx1 + 1), ty1 = Math.min(H - 1, vy1 + 3);
       const sway = gfx.envAnim;
       for (let ty = Math.max(0, vy0 - 1); ty <= ty1; ty++) {
         flush(ty + 0.8);
@@ -490,7 +547,7 @@ export class Renderer {
           if (s.treeKind[i] !== 1 || !exp[i]) continue;
           const L = treeLook(tx, ty);
           const sw = sway ? [-1, 0, 1, 0][Math.floor(anim * 1.15 + tx * 0.37 + ty * 0.23) & 3] : 0;
-          ctx.drawImage(treeSprite(L.v, sw, gfx.shadows), sx(tx + 0.5) + (L.ox - 24 * L.s) * k, sy(ty + 0.8) + (L.oy - 58 * L.s) * k, TREE_W * L.s * k, TREE_H * L.s * k);
+          ctx.drawImage(treeSprite(L.v, sw, gfx.shadows), sx(tx + 0.5) + (L.ox - TREE_FOOT.x * L.s) * k, sy(ty + 0.8) + (L.oy - TREE_FOOT.y * L.s) * k, TREE_W * L.s * k, TREE_H * L.s * k);
         }
       }
     }
@@ -557,6 +614,17 @@ export class Renderer {
       ctx.globalAlpha = 1;
     }
 
+    // slow cloud shadows drifting across the land (part of the environmental animations)
+    if (gfx.envAnim) {
+      const blob = this.cloudBlob();
+      for (let i = 0; i < 9; i++) {
+        const span = W + 90, size = 30 + hash2(i, 3, 91) * 26;
+        const wx = ((hash2(i, 1, 91) * span + anim * (0.5 + hash2(i, 2, 91) * 0.4)) % span) - 45, wy = hash2(i, 4, 91) * H + Math.sin(anim * 0.03 + i) * 6;
+        if (wx + size < vx0 || wx - size > vx1 || wy + size * 0.6 < vy0 || wy - size * 0.6 > vy1) continue;
+        ctx.drawImage(blob, sx(wx - size), sy(wy - size * 0.6), size * 2 * ts, size * 1.2 * ts);
+      }
+    }
+
     // fog of war (one texel per tile, softened, and smoothed again when scaled up)
     if (s.settings.fog && !s.settings.dev.revealed) { this.updateFog(g); ctx.drawImage(this.fog, ox, oy, W * ts, H * ts); }
 
@@ -591,8 +659,33 @@ export class Renderer {
     if (o.box) { ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1; ctx.fillStyle = 'rgba(255,255,255,0.08)'; const b = o.box; ctx.fillRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0); ctx.strokeRect(b.x0 + 0.5, b.y0 + 0.5, b.x1 - b.x0, b.y1 - b.y0); }
   }
   private lastAnim = 0;
+  private cloud: HTMLCanvasElement | null = null;
+  private cloudBlob(): HTMLCanvasElement {
+    if (this.cloud) return this.cloud;
+    const c = document.createElement('canvas'); c.width = 160; c.height = 96;
+    const x = c.getContext('2d')!;
+    // a few overlapping soft puffs make one ragged-edged shadow
+    for (const [px, py, r] of [[62, 50, 44], [98, 44, 40], [80, 56, 46], [44, 46, 30], [120, 52, 30]]) {
+      const g = x.createRadialGradient(px, py, 0, px, py, r);
+      g.addColorStop(0, 'rgba(10,16,30,0.1)'); g.addColorStop(0.6, 'rgba(10,16,30,0.06)'); g.addColorStop(1, 'rgba(10,16,30,0)');
+      x.fillStyle = g; x.fillRect(0, 0, 160, 96);
+    }
+    this.cloud = c;
+    return c;
+  }
 
   // ------------------------------------------------------------------ buildings
+  /** Which way a wall segment runs, from its neighbours: 'h' east-west, 'v' north-south, 'x' corner or junction. */
+  private wallVariant(g: Game, b: Building): string {
+    const at = (tx: number, ty: number) => {
+      if (tx < 0 || ty < 0 || tx >= W || ty >= H) return false;
+      const id = g.tileB[ty * W + tx];
+      const nb = id ? g.buildings.get(id) : undefined;
+      return !!nb && !!BUILDINGS[nb.type].wall;
+    };
+    const hz = at(b.x - 1, b.y) || at(b.x + 1, b.y), vt = at(b.x, b.y - 1) || at(b.x, b.y + 1);
+    return vt && hz ? 'x' : vt ? 'v' : 'h';
+  }
   private drawBuilding(g: Game, b: Building, o: DrawOpts, sx: (x: number) => number, sy: (y: number) => number, ts: number, now: number, colors: string[]) {
     const ctx = this.ctx, gfx = this.gfx, k = ts / TILE;
     const cfg = BUILDINGS[b.type], civ = g.s.players[b.owner].civ, color = colors[b.owner];
@@ -606,7 +699,7 @@ export class Renderer {
     } else {
       const f = b.hp / buildingMaxHp(g, b);
       const dmg = cfg.wall ? (f < 0.4 ? 1 : 0) : f < 0.33 ? 2 : f < 0.66 ? 1 : 0;
-      ctx.drawImage(buildingSprite(b.type, civ, color, dmg), dx, dy, dw, dh);
+      ctx.drawImage(buildingSprite(b.type, civ, color, dmg, cfg.wall && !cfg.gate ? this.wallVariant(g, b) : ''), dx, dy, dw, dh);
       if (b.type === 'farm' && b.food <= 0) { ctx.fillStyle = 'rgba(90,60,30,0.5)'; ctx.fillRect(dx + 2 * k, sy(b.y) + 2 * k, dw - 4 * k, b.h * ts - 4 * k); }
       if (!small && !cfg.wall && !cfg.walkable) {
         const meta = buildingMeta(b.type, civ);
@@ -649,6 +742,13 @@ export class Renderer {
           }
         }
       }
+      if (b.bell && !small) {
+        // the bell is ringing: rings of sound spreading from the tower
+        const cx = dx + dw * 0.8, cy = dy + BTOP * k * 0.75;
+        ctx.strokeStyle = '#ffe08a'; ctx.lineWidth = Math.max(1.2, 1.6 * k);
+        for (let i = 0; i < 3; i++) { const p = (now * 0.9 + i / 3) % 1; ctx.globalAlpha = (1 - p) * 0.85; ctx.beginPath(); ctx.arc(cx, cy, (4 + p * 15) * k, -2.5, -0.6); ctx.stroke(); ctx.beginPath(); ctx.arc(cx, cy, (4 + p * 15) * k, 0.6, 2.5); ctx.stroke(); }
+        ctx.globalAlpha = 1;
+      }
       const sel = o.selected.has(b.id);
       if (sel || (o.healthBars === 'always' && !cfg.wall) || (o.healthBars !== 'hidden' && f < 1 && g.s.time - b.lastHit < 6)) bar(ctx, dx + dw * 0.1, sy(b.y) - (cfg.wall ? 2 : BTOP * k * 0.5), dw * 0.8, 4, f, f > 0.5 ? '#5fd45f' : f > 0.25 ? '#e8c04a' : '#e04a3a');
       if (!small && b.owner === 0) {
@@ -671,7 +771,7 @@ export class Renderer {
     const sel = o.selected.has(u.id);
     const r = unitRadius(u.type) * ts;
     const small = ts < 13;
-    if (gfx.shadows && !small) ctx.drawImage(shadowBlob(), x - r * 1.7, y - r * 0.62, r * 3.4, r * 1.45);
+    if (gfx.shadows && !small) ctx.drawImage(shadowBlob(), x - r * 1.35, y - r * 0.66, r * 3.6, r * 1.5);
     if (sel) { ctx.strokeStyle = '#ffffff'; ctx.lineWidth = Math.max(1.2, ts * 0.05); ctx.beginPath(); ctx.ellipse(x, y, r * 1.5, r * 0.8, 0, 0, 6.3); ctx.stroke(); }
     else if (o.hover === u.id) { ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.ellipse(x, y, r * 1.5, r * 0.8, 0, 0, 6.3); ctx.stroke(); }
     const ord = u.order;
@@ -698,6 +798,7 @@ export class Renderer {
       else if (working) { const c = Math.floor(now * 3.2 + u.id * 0.7) & 3; frame = full ? [5, 6, 7, 6][c] : c & 1 ? 6 : 0; }
       else if (u.moving) { const sp = cfg.cls === 'cavalry' ? 11 : cfg.cls === 'siege' ? 5 : 8; frame = full ? 1 + (Math.floor(now * sp + u.id) & 3) : 1 + ((Math.floor(now * sp * 0.5 + u.id) & 1) << 1); }
       else if (full && cfg.attack > 0 && u.cd > 0 && u.cd < 0.28 && (u.target || ord?.t === 'attack')) frame = 5;
+      else if (full && cfg.cls !== 'animal' && cfg.cls !== 'siege' && (Math.floor(now * 1.3 + u.id * 0.37) & 1)) frame = 9; // standing easy: a slow breath
       const atlas = unitAtlas(u.type, color, u.rank, tool, gfx.vetFx);
       const cell = UCELL * SS, size = UCELL * k;
       // what the villager carries home

@@ -52,6 +52,13 @@ function migrate(s: GameState): GameState {
       for (const kk of Object.keys(d)) if (c[kk] === undefined) c[kk] = d[kk];
     }
   }
+  // volley rules added after a save was written (the loop above only reaches two levels down)
+  {
+    const dv = defaultSettings().garrison.volley as unknown as Record<string, unknown>, cv = s.settings.garrison.volley as unknown as Record<string, unknown>;
+    // saves from before the town bell: the Town Center gets its villager rule and the room for more arrows
+    if (cv.villagersPerArrow === undefined) s.settings.garrison.volley.maxArrows.townCenter = defaultSettings().garrison.volley.maxArrows.townCenter;
+    for (const k of Object.keys(dv)) if (cv[k] === undefined) cv[k] = dv[k];
+  }
   // version 1 saves predate kingdom management: start with every advisor switched off
   s.auto = normalizeAuto(s.auto);
   s.version = SAVE_VERSION;

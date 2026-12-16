@@ -171,6 +171,8 @@ export function validateSettings(s: GameSettings): string[] {
   v.thresholds.forEach((t, i) => num(t, 0.01, 1, `Archer occupancy threshold ${i + 1}`));
   if (v.thresholds.some((t, i) => i > 0 && t <= v.thresholds[i - 1])) err.push('Archer occupancy thresholds must increase.');
   num(v.extraDamageMult, 0, 10, 'Extra arrow damage');
+  for (const k of Object.keys(v.villagersPerArrow)) num(v.villagersPerArrow[k], 1, 1000, `${k} villagers per arrow`);
+  num(s.garrison.bellRadius, 1, 300, 'Town bell radius');
   s.retreat.thresholds.forEach((v, i) => num(v, 0, 0.95, `Retreat threshold ${i}`));
   for (const k of Object.keys(s.regen) as (keyof GameSettings['regen'])[]) num(s.regen[k], 0, 50, `${k} regeneration`);
   return err;

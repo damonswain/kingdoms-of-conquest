@@ -90,6 +90,8 @@ export interface Unit {
   job?: string; // automation bookkeeping (front, heal, resp, ...)
   /** Building this archer was stationed in by an advisor or the AI to add arrows (id). */
   station?: number;
+  /** Called in by a town bell: which Town Center rang, and what to go back to at the all clear. */
+  bell?: { tc: number; order: Order | null; queue: Order[]; ovr: boolean };
 }
 
 export interface QItem {
@@ -130,6 +132,8 @@ export interface Building {
   rallyGroup?: number;
   /** The player released stationed archers by hand: advisors leave this building unstaffed until this game time. */
   staffHold?: number;
+  /** Town Center only: the bell has been rung and the all clear has not been sounded. */
+  bell?: boolean;
 }
 
 export type NodeType = 'gold' | 'stone' | 'berries' | 'carcass';

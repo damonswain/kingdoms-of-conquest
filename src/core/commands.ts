@@ -5,7 +5,9 @@ import { UNITS, unitRadius } from '../config/units';
 import { BUILDINGS } from '../config/buildings';
 import { AGES, TECHS, AGE_NAMES } from '../config/technologies';
 import { canPlace, spawnBuilding } from '../entities/factory';
-import { unitStats, buildingMaxHp, isStronghold } from '../entities/stats';
+import { unitStats, buildingMaxHp, isStronghold, garrisonCapacity } from '../entities/stats';
+import { releaseUnit } from '../healing/garrison';
+import { distRect } from './game';
 import { gatherOrderFor, findTreeNear, canPlantAt } from '../resources/gathering';
 import { startRetreat } from '../healing/retreat';
 import { trainProblem, techProblem, techCost, trainTime, completeBuilding } from '../systems/buildings';
@@ -32,6 +34,7 @@ export function manualTouch(g: Game, u: Unit) {
   if (u.auto || (u.type === 'villager' && A.eco.on && A.eco.manageAll && !u.manual)) u.ovr = true;
   if (u.job) u.job = undefined;
   if (u.station) u.station = undefined;
+  if (u.bell) u.bell = undefined;
 }
 
 /** Give an order to one unit. Any manual order overrides an automatic retreat. */
@@ -102,6 +105,62 @@ export function orderGuard(g: Game, ids: number[], targetId: number) {
 export function orderGarrison(g: Game, ids: number[], b: Building, queue = false) {
   for (const u of live(g, ids)) give(g, u, { t: 'garrison', id: b.id }, queue);
 }
+/**
+ * Ring a Town Center's bell: the owner's villagers within the bell's radius drop what they
+ * are doing and run inside (the nearest other stronghold with room takes any overflow).
+ * Each remembers its work so `allClear` can send it back. Returns how many answered.
+ */
+export function ringBell(g: Game, tc: Building): number {
+  if (tc.type !== 'townCenter' || tc.dead || tc.progress < 1) return 0;
+  tc.bell = true;
+  const R = g.s.settings.garrison.bellRadius;
+  const holds = g.s.buildings.filter((b) => b.owner === tc.owner && !b.dead && b.progress >= 1 && isStronghold(b.type) && (b === tc || distRect(tc.x + tc.w / 2, tc.y + tc.h / 2, b) <= R));
+  const room = new Map<number, number>();
+  for (const b of holds) room.set(b.id, garrisonCapacity(g, b) - b.garrison.length);
+  const near: { u: Unit; d: number }[] = [];
+  for (const u of g.s.units) {
+    if (u.owner !== tc.owner || u.type !== 'villager' || u.dead || u.inside) continue;
+    // someone already on the way in takes up a place
+    if (u.order?.t === 'garrison' && room.has(u.order.id)) { room.set(u.order.id, room.get(u.order.id)! - 1); continue; }
+    const d = distRect(u.x, u.y, tc);
+    if (d <= R) near.push({ u, d });
+  }
+  near.sort((a, b) => a.d - b.d || a.u.id - b.u.id);
+  let n = 0;
+  for (const { u } of near) {
+    let to: Building | null = (room.get(tc.id) ?? 0) > 0 ? tc : null;
+    if (!to) { let bd = 1e9; for (const b of holds) if (b !== tc && (room.get(b.id) ?? 0) > 0) { const dd = distRect(u.x, u.y, b); if (dd < bd) { bd = dd; to = b; } } }
+    if (!to) break;
+    room.set(to.id, room.get(to.id)! - 1);
+    const o = u.order;
+    // a gatherer picks its task up again from the walk to the source, or the delivery if it was carrying a load home
+    const saved: Order | null = !o || o.t === 'garrison' ? null : o.t === 'gather' ? { ...o, phase: o.phase === 2 || o.phase === 3 ? 2 : 0, miss: 0, bad: 0, cut: undefined } : { ...o };
+    const memo = u.bell ?? { tc: tc.id, order: saved, queue: u.queue.slice(), ovr: !!u.ovr };
+    give(g, u, { t: 'garrison', id: to.id });
+    u.bell = memo;
+    n++;
+  }
+  g.sfx('bell', tc.x + tc.w / 2, tc.y + tc.h / 2);
+  return n;
+}
+
+/** Sound the all clear: everyone this bell called in comes out and goes back to what they were doing. Returns how many. */
+export function allClear(g: Game, tc: Building): number {
+  tc.bell = undefined;
+  let n = 0;
+  for (const u of g.s.units) {
+    const m = u.bell;
+    if (!m || m.tc !== tc.id || u.owner !== tc.owner || u.dead) continue;
+    if (u.inside) { const b = g.buildings.get(u.inside); if (b) releaseUnit(g, b, u, false); }
+    u.bell = undefined;
+    u.order = m.order; u.queue = m.queue; u.path = null; u.gk = -1; u.target = 0; u.fail = 0;
+    if (!m.ovr) u.ovr = false; // hand a managed villager straight back to its advisor
+    n++;
+  }
+  if (n) g.rebuildGrid();
+  return n;
+}
+
 export function orderRetreat(g: Game, ids: number[]) {
   let any = false;
   for (const u of live(g, ids)) { manualTouch(g, u); u.noRetreat = false; if (startRetreat(g, u)) any = true; }

@@ -373,6 +373,20 @@ export class Hud {
     const d = (x: number) => String(+x.toFixed(1));
     const names = set.eligible.map((t) => UNITS[t]?.name).filter(Boolean).join(', ');
     const range = BUILDINGS[b.type].attack?.range ?? 0;
+    if (v.crew === 'villager') {
+      // the Town Center is crewed by villagers called in by its bell
+      const per = Math.max(1, Math.floor(set.villagersPerArrow?.[b.type] ?? 5));
+      const ticks = v.steps.map((n) => `<u class="${v.archers >= n ? 'on' : ''}" style="left:${Math.min(100, (n / Math.max(1, v.capacity)) * 100)}%"></u>`).join('');
+      const next = v.nextAt ? `next at <b>${v.nextAt}</b> villagers · <b>${v.need}</b> more` : v.arrows > v.base ? 'every arrow unlocked' : '';
+      const tip = `<b>The town bell</b><br>Ring the bell and villagers within ${g.s.settings.garrison.bellRadius} tiles run inside. Every ${per} villagers add one arrow to each attack; the rate of fire and the range (${range}) stay the same. Ring again to send them back to work.`
+        + `<br>Garrison ${v.garrison}/${v.capacity} · villagers ${v.archers}/${v.capacity}`
+        + `<br>Arrows per attack ${v.arrows}/${v.max} · ${d(v.damage)} damage per arrow`
+        + `<br>This attack ${d(v.volleyDamage)} damage · at most ${d(v.maxDamage)} with every arrow`
+        + (v.steps.length ? `<br>Extra arrows at ${v.steps.join(', ')} villagers` : '')
+        + `<br><span class='dim'>Soldiers inside do not add arrows here. Kills go to the building.</span>`;
+      return `<div class="volley" data-tip="${tip}"><div class="ismall vrow"><span>${b.bell ? '<b class="bad">Bell rung</b> · ' : ''}Villagers <b>${v.archers}/${v.capacity}</b></span><div class="vbar"><i style="width:${v.occupancy * 100}%"></i>${ticks}</div></div>`
+        + `<div class="ismall vline"><span>Arrows <b>${v.arrows}/${v.max}</b></span><span>${next}</span></div><div class="ismall dim">${d(v.damage)} dmg each · up to ${d(v.maxDamage)} per attack</div></div>`;
+    }
     if (v.max <= v.base) {
       return `<div class="ismall" data-tip="<b>Defensive fire</b><br>Fires ${v.base} arrow${v.base === 1 ? '' : 's'} per attack at range ${range}, however many archers shelter inside. Fortresses and castles fire more when archers are garrisoned in them.">Arrows <b>${v.arrows}/${v.max}</b> · ${d(v.damage)} damage each · range ${range}</div>`;
     }
@@ -415,7 +429,7 @@ export class Hud {
       }
     } else if (b) {
       const bs = mineB.length ? mineB : [b];
-      sig = `b${bs.map((x) => x.id).join(',')}|${bs.reduce((s, x) => s + Math.ceil(x.hp) + x.queue.length * 7 + Math.floor(x.progress * 100), 0)}|${b.queue[0] ? Math.floor((b.queue[0].t / b.queue[0].total) * 50) : 0}|${b.garrison.join(',')}|${Math.floor(g.s.time)}|${Math.floor(b.food)}|${b.autoRelease}|${b.repeat}|${b.rallyMode}${b.rallyGroup}`;
+      sig = `b${bs.map((x) => x.id).join(',')}|${bs.reduce((s, x) => s + Math.ceil(x.hp) + x.queue.length * 7 + Math.floor(x.progress * 100), 0)}|${b.queue[0] ? Math.floor((b.queue[0].t / b.queue[0].total) * 50) : 0}|${b.garrison.join(',')}|${Math.floor(g.s.time)}|${Math.floor(b.food)}|${b.autoRelease}${b.bell}|${b.repeat}|${b.rallyMode}${b.rallyGroup}`;
       if (sig !== this.infoSig || this.force) html = this.buildingInfo(g, bs);
     } else if (a.sel.length === 1 && g.nodes.get(a.sel[0])) {
       const n = g.nodes.get(a.sel[0])!;
@@ -492,6 +506,7 @@ export class Hud {
           if (trainProblem(g, 0, b.type, t) === 'hidden') continue;
           btns.push(this.act('train', `train.${t}`, { label: UNITS[t].name, img: unitIcon(t, p.color), tip: this.unitTip(g, t), batch: true }));
         }
+        if (b.type === 'townCenter') btns.push(this.act('train', 'tc.bell', { label: bs.some((x) => x.bell) ? 'All clear' : 'Ring bell', active: bs.some((x) => x.bell) }));
         if (b.type === 'townCenter' && p.age < 2) {
           const ag = AGES[p.age + 1];
           btns.push(this.act('train', 'age.advance', { label: AGE_NAMES[p.age + 1], tip: `<b>Advance to the ${AGE_NAMES[p.age + 1]}</b>{key}<br>${costHtml(ag.cost, g)} · ${Math.round(ag.time / g.s.settings.researchSpeed)}s<br>Unlocks new units, buildings and technologies.` }));

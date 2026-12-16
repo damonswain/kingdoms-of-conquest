@@ -1,7 +1,7 @@
 # Kingdoms of Conquest
 
 A single-player medieval real-time strategy game that runs entirely in your browser, offline, on your Mac.
-Original code, procedurally drawn graphics and generated sound effects. The background music is the song “Building a Kingdom”, supplied by the game's owner and stored in `src/assets/music/`.
+Original code, original graphics drawn entirely in code (no image files), and generated sound effects. The background music is the song “Building a Kingdom”, supplied by the game's owner and stored in `src/assets/music/`.
 
 ## Play in your browser
 
@@ -47,6 +47,7 @@ If `npm start` says another Vite process is already running, the game is already
 
 - **Every soldier is an individual** with a name, lifetime kills and a rank. 25 kills → Bronze, 50 → Silver, 100 → Gold, with exactly 2×, 3× and 4× the health and attack of the *base* unit (linear, never compounding). Promotion keeps the current health percentage. Kills, name and rank survive unit-line upgrades.
 - **Strongholds heal.** Garrison soldiers in a Castle (2 %/s, 30 units), Fortress (1.5 %/s, 20), Town Center (1 %/s, 15) or Watchtower (0.5 %/s, 5).
+- **The town bell.** Under attack, select a Town Center and press *Ring bell* (`B`). Your villagers within 24 tiles drop their work and run inside, and every five of them add an arrow to the Town Center's fire (up to four arrows with the 15 it holds). Press it again for the all clear and they go back to exactly what they were doing.
 - **Archers man the walls.** A Fortress or Castle fires one arrow when empty and one more for each quarter of its garrison filled with archers, crossbowmen or longbowmen: up to five arrows per attack, spread over nearby enemies. Watchtowers always fire one. See *Garrisoned archers* below.
 - **Kingdom management.** Hand the economy, army production, a military campaign, defense, research and age advancement to advisors — each one separately, at any time. They use your resources and obey every rule you do.
 - **No population cap** and **renewable resources**: trees regrow, gold and stone deposits reappear, wildlife repopulates, berries regrow, farms reseed.
@@ -107,6 +108,8 @@ Classic defaults worth knowing: `Space` pause · `=`/`-` speed · `O` Kingdom ma
 
 **Settings → Interface**: HUD height (automatic, about a sixth of the window, or fixed), minimap size, interface scale, opacity, compact icon-only buttons, fold the panels away when nothing is selected, full battlefield mode, collapsed messages.
 **Settings → Graphics**: Low / Medium / High presets, plus sharp (Retina) rendering, shadows, environmental animation, particles, terrain detail, unit animation, fog smoothing, veteran effects, health bars.
+
+The look: stone castles built up in layers (rear wall and roofed towers, a stepped keep, a gatehouse and round towers in front), fortresses, watchtowers with timber galleries, walls that join up along their length and at corners, and timber, stone or turf buildings in each civilization's own style with tiled, slated, thatched or turf roofs. Buildings throw shadows, land is trodden bare around a settlement, forests mix eleven kinds of tree, mountains are fields of crags, and soldiers are outlined so they stand out at any zoom. Shadows, cloud shadows and the other environmental animations can each be switched off.
 **Settings → Audio**: master, music, environment, combat and interface volumes, and mute. All settings are remembered between sessions.
 
 The background music is one song, “Building a Kingdom”, which starts on your first click or key press and repeats with a few seconds of quiet between plays; it pauses when muted or when the music volume is zero and resumes where it stopped. To use a different song, replace `src/assets/music/building-a-kingdom.mp3` (and `SONG_TITLE` in `src/ui/audio.ts`). Ambience and sound effects are generated on your computer while you play. Nothing is downloaded, so the game works offline.
@@ -124,6 +127,7 @@ Every defensive building fires one arrow per attack. A Fortress or Castle adds a
 | 100 % | 5 | 20 | 30 |
 
 - Archers, Crossbowmen and Longbowmen count. Villagers, infantry, cavalry and monks do not, so a castle holding 15 archers and 15 knights fires three arrows.
+- The Town Center is the exception: it is crewed by villagers, not archers. It fires one arrow plus one for every five villagers inside (5 → 2 arrows, 10 → 3, 15 → 4; with Great Halls it holds 22 and reaches the maximum of 5 at 20). Soldiers inside a Town Center add nothing. If the Town Center is full when the bell rings, the remaining villagers make for another stronghold within the bell's reach, or stay at work if there is none.
 - The capacity is the real one, including the Great Halls technology and the custom-game capacity multiplier: a castle that holds 45 needs 12, 23, 34 and 45 archers.
 - Each arrow is a real projectile with the building's normal damage (civilization and technology bonuses included). The attack range and the time between attacks do not change.
 - A volley spreads over the nearest enemies, soldiers before villagers, and does not waste arrows on an enemy the earlier arrows should finish. A lone enemy receives all of them.
@@ -133,7 +137,7 @@ Every defensive building fires one arrow per attack. A Fortress or Castle adds a
 - Computer opponents follow the same rules. Normal, Hard and Expert opponents send archers into a threatened fortress or castle and bring them out again afterwards.
 - Auto-release still sends healed soldiers out, including archers you garrisoned by hand — leave it off on a building you want manned. Archers stationed by the Defense advisor or by the AI stay.
 
-The rules are settings (`src/config/garrison.ts`, saved with each game): base and maximum arrows per building, the occupancy thresholds, which unit types count (`garrisonFire` in `src/config/units.ts` sets the default), the damage of extra arrows, whether volleys spread over several targets, and an option — off by default — for veteran archers to strengthen their extra arrow. The maximum arrows, extra-arrow damage, spreading and the veteran option are also under *New game → Advanced settings → Combat*.
+The rules are settings (`src/config/garrison.ts`, saved with each game): base and maximum arrows per building, the occupancy thresholds, which unit types count (`garrisonFire` in `src/config/units.ts` sets the default), villagers per arrow at the Town Center and the bell's reach, the damage of extra arrows, whether volleys spread over several targets, and an option — off by default — for veteran archers to strengthen their extra arrow. The maximum arrows, extra-arrow damage, spreading and the veteran option are also under *New game → Advanced settings → Combat*.
 
 ## Custom games, developer mode and saves
 

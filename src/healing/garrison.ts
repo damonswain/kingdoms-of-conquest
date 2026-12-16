@@ -51,6 +51,7 @@ export function releaseUnit(g: Game, b: Building, u: Unit, useRally = true) {
     if (u.owner === 0 && !actor.auto && !b.dead) b.staffHold = g.s.time + STAFF_HOLD;
     u.station = undefined;
   }
+  u.bell = undefined; // out of the building by any road: the bell no longer holds this villager
   const hasRally = useRally && b.rallyX >= 0;
   const tx = hasRally ? b.rallyX : b.x + b.w / 2, ty = hasRally ? b.rallyY : b.y + b.h + 2;
   const p = exitTile(g, b, u.owner, tx, ty);

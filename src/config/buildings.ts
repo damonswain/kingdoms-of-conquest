@@ -28,7 +28,7 @@ const b = (c: Partial<BuildingCfg> & Pick<BuildingCfg, 'name' | 'w' | 'h' | 'hp'
 });
 
 export const BUILDINGS: Record<string, BuildingCfg> = {
-  townCenter: b({ name: 'Town Center', w: 4, h: 4, hp: 2400, cost: { wood: 275, stone: 100 }, buildTime: 120, age: 2, cat: 'eco', sight: 9, armor: 3, pierceArmor: 8, trains: ['villager', 'scout'], drop: ['food', 'wood', 'gold', 'stone'], attack: { dmg: 6, range: 6, reload: 2 }, desc: 'Trains villagers, accepts all resources, advances ages and heals garrisoned soldiers. Additional Town Centers unlock in the Castle Age.' }),
+  townCenter: b({ name: 'Town Center', w: 4, h: 4, hp: 2400, cost: { wood: 275, stone: 100 }, buildTime: 120, age: 2, cat: 'eco', sight: 9, armor: 3, pierceArmor: 8, trains: ['villager', 'scout'], drop: ['food', 'wood', 'gold', 'stone'], attack: { dmg: 6, range: 6, reload: 2 }, desc: 'Trains villagers, accepts all resources, advances ages and heals garrisoned soldiers. Ring its bell to call nearby villagers inside: every five of them add an arrow. Additional Town Centers unlock in the Castle Age.' }),
   house: b({ name: 'House', w: 2, h: 2, hp: 550, cost: { wood: 30 }, buildTime: 18, age: 0, cat: 'eco', sight: 3, desc: 'Not required for population. Each house (up to 10) gives villagers +1% gathering speed.' }),
   farm: b({ name: 'Farm', w: 3, h: 3, hp: 400, cost: { wood: 60 }, buildTime: 12, age: 0, cat: 'eco', sight: 2, walkable: true, desc: 'Renewable food. One villager per farm. Reseeds automatically.' }),
   mill: b({ name: 'Mill', w: 2, h: 2, hp: 800, cost: { wood: 100 }, buildTime: 25, age: 0, cat: 'eco', drop: ['food'], desc: 'Food drop-off. Researches farming technologies.' }),

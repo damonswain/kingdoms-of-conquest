@@ -56,6 +56,8 @@ const ADV: [string, string, string, 'num' | 'bool', number?, number?, number?][]
   ['Veteran progression', 'veteran.autoNames', 'Generate soldier names', 'bool'],
   ['Combat', 'garrison.volley.maxArrows.fortress', 'Fortress: most arrows per attack (with archers inside)', 'num', 1, 20, 1], ['Combat', 'garrison.volley.maxArrows.castle', 'Castle: most arrows per attack', 'num', 1, 20, 1],
   ['Combat', 'garrison.volley.maxArrows.watchtower', 'Watchtower: most arrows per attack', 'num', 1, 20, 1], ['Combat', 'garrison.volley.extraDamageMult', 'Damage of each extra arrow ×', 'num', 0, 10, 0.05],
+  ['Combat', 'garrison.volley.villagersPerArrow.townCenter', 'Town Center: villagers per extra arrow', 'num', 1, 1000, 1], ['Combat', 'garrison.volley.maxArrows.townCenter', 'Town Center: most arrows per attack', 'num', 1, 20, 1],
+  ['Combat', 'garrison.bellRadius', 'Town bell reach (tiles)', 'num', 1, 300, 1],
   ['Combat', 'garrison.volley.multiTarget', 'Volleys spread over several enemies', 'bool'], ['Combat', 'garrison.volley.veteranDamage', 'Veteran archers strengthen their extra arrow', 'bool'],
   ['Healing and retreat', 'healing.rates.castle', 'Castle healing (fraction of max HP / s)', 'num', 0, 1, 0.0025], ['Healing and retreat', 'healing.rates.fortress', 'Fortress healing', 'num', 0, 1, 0.0025],
   ['Healing and retreat', 'healing.rates.townCenter', 'Town Center healing', 'num', 0, 1, 0.0025], ['Healing and retreat', 'healing.rates.watchtower', 'Watchtower healing', 'num', 0, 1, 0.0025],
@@ -463,6 +465,7 @@ export class Menus {
       <h4>The basics</h4><p>Gather <b>food, wood, gold and stone</b> with villagers, construct buildings, advance through the Dark, Feudal and Castle Ages, and raise an army. There is <b>no population limit</b>.</p>
       <h4>Veterans</h4><p>Every soldier keeps a lifetime kill count. At <b>25 / 50 / 100</b> kills he becomes <span style="color:${RANK_COLORS[1]}">Bronze</span>, <span style="color:${RANK_COLORS[2]}">Silver</span> and <span style="color:${RANK_COLORS[3]}">Gold</span> — with exactly 2×, 3× and 4× base health and attack. Promotion keeps his current health percentage.</p>
       <h4>Strongholds</h4><p>Right-click a Castle, Fortress, Town Center or Watchtower to garrison soldiers. Inside they cannot be attacked and heal a percentage of their maximum health every second (Castle 2%, Fortress 1.5%, Town Center 1%, Watchtower 0.5%).</p>
+      <p><b>The town bell.</b> When raiders come, select a Town Center and ring its bell (the <i>Ring bell</i> button). Your villagers within 24 tiles drop their work and run inside, where they are safe. Every five villagers inside add one arrow to the Town Center's fire — two arrows with 5, three with 10, four with 15, which is all it holds. If it is full, the rest make for another stronghold nearby. Press the button again for the <i>all clear</i>: they come out and go back to exactly what they were doing.</p>
       <p><b>Archers on the walls.</b> Every defensive building fires one arrow per attack. A Fortress or Castle fires one more for each quarter of its garrison filled with archers, crossbowmen or longbowmen — two arrows at 25%, three at 50%, four at 75% and five when it is full of them (5, 10, 15 and 20 archers in a Fortress; 8, 15, 23 and 30 in a Castle). The arrows spread over nearby enemies, soldiers first. Other soldiers and villagers inside do not count, a veteran archer counts once, the rate of fire does not change, and kills go to the building, not to the archers. A Watchtower always fires one arrow. Select the building to see its archers, arrows and what the next arrow needs. The Defense advisor can do this for you: <i>Staff defensive buildings</i> in Kingdom management (off unless you switch it on).</p>
       <h4>Kingdom management</h4><p>Open <b>Kingdom</b> in the top bar to hand jobs to advisors: the economy, army production, a campaign against one enemy, defense, research and age advancement. Each can be switched on and off separately, they pay for everything exactly as you do, and any unit you command yourself obeys you first. Select units and use the <b>Advisors</b> tab to assign them or to reserve them for manual control.</p>
       <h4>Renewable land</h4><p>Trees regrow, new gold and stone deposits appear, animals return and berry bushes replenish. Villagers can plant trees.</p>
@@ -479,14 +482,14 @@ export class Menus {
     if (!g) return;
     const col = g.human.color, foe = g.s.players[1]?.color ?? '#2f62c9';
     const img = (c: HTMLCanvasElement, h: number) => `<img src="${c.toDataURL()}" style="height:${h}px;background:#5f8f48;margin:2px;border-radius:3px">`;
-    let h = '<h4>Units — every frame (idle, walk ×4, wind-up, strike, recover, fallen), Standard then Gold</h4>';
+    let h = '<h4>Units — every frame (idle, walk ×4, wind-up, strike, recover, fallen, breathing), Standard then Gold</h4>';
     for (const t of Object.keys(UNITS)) h += `<div><b>${UNITS[t].name}</b><br>${img(unitAtlas(t, col, 0), 92)}${UNITS[t].military ? img(unitAtlas(t, foe, 3), 92) : ''}</div>`;
     h += '<h4>Villager at work</h4>' + ['hatchet', 'pick', 'hoe', 'hammer', 'basket', 'huntspear'].map((tool) => img(unitAtlas('villager', col, 0, tool), 92)).join('');
     h += '<h4>Ranks side by side</h4>' + ['swordsman', 'archer', 'knight', 'spearman', 'monk'].map((t) => [0, 1, 2, 3].map((r) => img(unitPortrait(t, col, r), 80)).join('')).join('<br>');
     h += '<h4>Buildings by civilization (sound, battered, ruined, construction stages)</h4>';
     for (const civ of CIV_IDS) { h += `<div><b>${CIVS[civ].name}</b><br>`; for (const t of Object.keys(BUILDINGS)) h += img(buildingSprite(t, civ, CIVS[civ].color), BUILDINGS[t].wall ? 60 : 110); h += '</div>'; }
     h += '<div>' + [0, 1, 2].map((st) => img(constructionSprite('barracks', 'english', col, st), 110)).join('') + [1, 2].map((d) => img(buildingSprite('barracks', 'english', col, d), 110)).join('') + [1, 2].map((d) => img(buildingSprite('castle', 'english', col, d), 130)).join('') + '</div>';
-    h += '<h4>Trees and resources</h4>' + [0, 1, 2, 3, 4, 5, 6, 7, 8].map((v) => img(treeSprite(v, 0, true), 110)).join('') + ['gold', 'stone', 'berries', 'carcass'].map((n) => img(nodeSprite(n, 0, false), 64)).join('');
+    h += '<h4>Trees and resources</h4>' + [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((v) => img(treeSprite(v, 0, true), 120)).join('') + ['gold', 'stone', 'berries', 'carcass'].map((n) => img(nodeSprite(n, 0, false), 64)).join('');
     this.open('gallery', 'Sprite gallery', h + '<div class="row end"><button data-a="close">Close</button></div>', false, true);
   }
 

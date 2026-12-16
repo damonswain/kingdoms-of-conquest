@@ -27,25 +27,25 @@ export const CIVS: Record<string, CivCfg> = {
     ...base, name: 'English', color: '#c8372d', specialty: 'Archers and defensive warfare', unique: 'longbowman',
     bonusText: ['Archers have +15% range', 'Farms produce food 10% faster', 'Defensive buildings deal +10% damage', 'Unique unit: Longbowman'],
     rangeMult: { archer: 1.15 }, gather: { farm: 1.1 }, buildingAttack: 1.1,
-    style: { wall: '#d9cdb4', roof: '#8a4a32', trim: '#5b3d28', roofShape: 'gable' },
+    style: { wall: '#e0d3b6', roof: '#a8502f', trim: '#573a26', roofShape: 'gable' },
   },
   french: {
     ...base, name: 'French', color: '#2f62c9', specialty: 'Heavy cavalry', unique: 'royalKnight',
     bonusText: ['Knights have +15% health', 'Cavalry trains 15% faster', 'Cavalry technologies cost 10% less', 'Unique unit: Royal Knight'],
     hpMult: { knight: 1.15, royalKnight: 1.15 }, trainSpeed: { cavalry: 1.15 }, techCost: { cavalry: 0.9 },
-    style: { wall: '#e4dccb', roof: '#46597a', trim: '#6a6a72', roofShape: 'pointed' },
+    style: { wall: '#d6ccb6', roof: '#4d6486', trim: '#6a6a72', roofShape: 'pointed' },
   },
   hre: {
     ...base, name: 'Holy Roman Empire', color: '#d9b021', specialty: 'Heavy infantry, mining and fortifications', unique: 'imperialSwordsman',
     bonusText: ['Infantry has +15% health', 'Villagers gather gold and stone 10% faster', 'Walls have +20% health', 'Unique unit: Imperial Swordsman'],
     hpMult: { infantry: 1.15 }, gather: { gold: 1.1, stone: 1.1 }, wallHp: 1.2,
-    style: { wall: '#b9b3a6', roof: '#4a3b33', trim: '#3a332e', roofShape: 'steep' },
+    style: { wall: '#d8cfba', roof: '#6b4a3a', trim: '#3d322b', roofShape: 'steep' },
   },
   vikings: {
     ...base, name: 'Vikings', color: '#2f9a4a', specialty: 'Aggressive infantry and wood gathering', unique: 'berserker',
     bonusText: ['Infantry deals +10% damage', 'Villagers gather wood 15% faster', 'Infantry trains 10% faster', 'Unique unit: Berserker'],
     attackMult: { infantry: 1.1 }, gather: { wood: 1.15 }, trainSpeed: { infantry: 1.1 },
-    style: { wall: '#9a7850', roof: '#6f7f43', trim: '#4f3b24', roofShape: 'turf' },
+    style: { wall: '#96744c', roof: '#718a44', trim: '#4a3722', roofShape: 'turf' },
   },
 };
 
