@@ -1409,19 +1409,28 @@ export class Renderer {
   /**
    * The parts of units that buildings hide, drawn over the buildings as a soft silhouette in the
    * owner's colour: the unit's frame is filled with the colour and cut to the building's own
-   * opaque pixels, so only what is really hidden shows. Hidden units are few (those just north
-   * of a building), and each costs four small image operations.
+   * opaque pixels, so only what is really hidden shows. Hidden units are those just north
+   * of a building or at the edge of a wood.
    */
   private seeThrough(g: Game, sx: (x: number) => number, sy: (y: number) => number, k: number, anim: number) {
     const ctx = this.ctx, d = this.dpr, dmap = this.forestDepth(g);
     const sc = this.scratch ??= document.createElement('canvas'), mk = this.scratchM ??= document.createElement('canvas');
-    for (const h of this.hidden) {
-      const G = unitGeom(h.type), cw = Math.ceil(G.w * k * d), ch = Math.ceil(G.h * k * d);
-      for (const c of [sc, mk]) if (c.width < cw || c.height < ch) { c.width = Math.max(c.width, cw); c.height = Math.max(c.height, ch); }
-      const x = sc.getContext('2d')!, m = mk.getContext('2d')!;
+    // Everyone is done in one go on a shared sheet, one cell each: reading back a canvas that was
+    // just drawn to is the expensive part, and this way it happens twice a frame, not twice a unit.
+    let cellW = 0, cellH = 0;
+    for (const h of this.hidden) { const G = unitGeom(h.type); cellW = Math.max(cellW, Math.ceil(G.w * k * d)); cellH = Math.max(cellH, Math.ceil(G.h * k * d)); }
+    cellW += 2; cellH += 2; // a gap, so smoothing never bleeds between neighbours
+    const cols = Math.max(1, Math.min(this.hidden.length, Math.floor(2048 / cellW))), rows = Math.ceil(this.hidden.length / cols);
+    for (const c of [sc, mk]) if (c.width < cols * cellW || c.height < rows * cellH) { c.width = Math.max(c.width, cols * cellW); c.height = Math.max(c.height, rows * cellH); }
+    const x = sc.getContext('2d')!, m = mk.getContext('2d')!, usedW = cols * cellW, usedH = rows * cellH;
+    m.setTransform(1, 0, 0, 1, 0, 0); m.clearRect(0, 0, usedW, usedH);
+    x.setTransform(1, 0, 0, 1, 0, 0); x.globalCompositeOperation = 'source-over'; x.clearRect(0, 0, usedW, usedH);
+    const at: number[][] = [];
+    const byColor = new Map<string, number[]>();
+    this.hidden.forEach((h, n) => {
+      const G = unitGeom(h.type), cw = Math.ceil(G.w * k * d), ch = Math.ceil(G.h * k * d), ox = (n % cols) * cellW, oy = ((n / cols) | 0) * cellH;
       const cx = h.x - (h.left ? G.w - G.fx : G.fx) * k, cy = h.y - G.fy * k;
-      // the mask: every occluder's picture over his cell (a building, or a tree: negative id = -1 - tile)
-      m.setTransform(1, 0, 0, 1, 0, 0); m.clearRect(0, 0, cw + 1, ch + 1);
+      // the mask: the part of every occluder's picture that falls in his cell (a building, or a tree: negative id = -1 - tile)
       let any = false;
       for (const id of h.bs) {
         let img: HTMLCanvasElement | undefined, ix: number, iy: number, iw: number, ih: number;
@@ -1436,22 +1445,29 @@ export class Renderer {
           const bt = btop(b.type);
           ix = sx(b.x); iy = sy(b.y) - bt * k; iw = b.w * TILE * k; ih = (b.h * TILE + bt) * k;
         }
-        m.drawImage(img, (ix - cx) * d, (iy - cy) * d, iw * d, ih * d);
+        const px = (ix - cx) * d, py = (iy - cy) * d, pw = iw * d, ph = ih * d;
+        const x0 = Math.max(0, px), y0 = Math.max(0, py), x1 = Math.min(cw, px + pw), y1 = Math.min(ch, py + ph);
+        if (x1 - x0 < 1 || y1 - y0 < 1) continue;
+        const fx = img.width / pw, fy = img.height / ph;
+        m.drawImage(img, (x0 - px) * fx, (y0 - py) * fy, (x1 - x0) * fx, (y1 - y0) * fy, ox + x0, oy + y0, x1 - x0, y1 - y0);
         any = true;
       }
-      if (!any) continue;
-      // his frame, filled with the colour and cut to the mask
-      x.setTransform(1, 0, 0, 1, 0, 0); x.globalCompositeOperation = 'source-over'; x.clearRect(0, 0, cw + 1, ch + 1);
-      if (h.left) x.setTransform(-1, 0, 0, 1, cw, 0);
+      if (!any) return;
+      if (h.left) x.setTransform(-1, 0, 0, 1, ox + cw, oy); else x.setTransform(1, 0, 0, 1, ox, oy);
       x.drawImage(h.img, h.frame * G.w * SS, 0, G.w * SS, G.h * SS, 0, 0, cw, ch);
-      x.setTransform(1, 0, 0, 1, 0, 0);
-      x.globalCompositeOperation = 'source-in'; x.fillStyle = shade(h.color, 0.25); x.fillRect(0, 0, cw, ch);
-      x.globalCompositeOperation = 'destination-in'; x.drawImage(mk, 0, 0);
-      x.globalCompositeOperation = 'source-over';
-      ctx.globalAlpha = 0.55;
-      ctx.drawImage(sc, 0, 0, cw, ch, cx, cy, cw / d, ch / d);
-      ctx.globalAlpha = 1;
-    }
+      at.push([ox, oy, cw, ch, cx, cy]);
+      let l = byColor.get(h.color); if (!l) byColor.set(h.color, l = []); l.push(ox, oy);
+    });
+    if (!at.length) return;
+    // tint each cell with its owner's colour (only where there is a figure), then cut the sheet to the mask
+    x.setTransform(1, 0, 0, 1, 0, 0);
+    x.globalCompositeOperation = 'source-atop';
+    for (const [col, l] of byColor) { x.fillStyle = shade(col, 0.25); for (let i = 0; i < l.length; i += 2) x.fillRect(l[i], l[i + 1], cellW, cellH); }
+    x.globalCompositeOperation = 'destination-in'; x.drawImage(mk, 0, 0, usedW, usedH, 0, 0, usedW, usedH);
+    x.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 0.55;
+    for (const [ox, oy, cw, ch, cx, cy] of at) ctx.drawImage(sc, ox, oy, cw, ch, cx, cy, cw / d, ch / d);
+    ctx.globalAlpha = 1;
   }
 
   /**
