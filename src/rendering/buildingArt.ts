@@ -283,10 +283,21 @@ function gateway(x: Ctx, cx: number, by: number, w: number, h: number, bars = tr
 function logPile(x: Ctx, lx: number, by: number, rows = 3) {
   for (let r = 0; r < rows; r++) for (let i = 0; i < rows - r; i++) { const cx = lx + i * 6.2 + r * 3.1, cy = by - 2.8 - r * 5.2; circ(x, cx, cy, 3.1, PAL.woodDark); circ(x, cx, cy, 2.4, '#d6b27c'); circ(x, cx, cy, 1.3, '#b98f58'); circ(x, cx - 0.5, cy - 0.5, 0.5, '#8a6238'); }
 }
+/** A trodden yard: packed earth with a soft, irregular edge that fades into the grass. */
 function yard(p: Painter, px: number, py: number, w: number, h: number, col = 'rgba(128,100,64,0.6)') {
-  const g = p.g;
-  g.fillStyle = col; g.beginPath(); g.roundRect(px, py, w, h, 6); g.fill();
-  for (let i = 0; i < (w * h) / 26; i++) { g.fillStyle = hash(i, 51) > 0.5 ? 'rgba(80,60,36,0.28)' : 'rgba(196,174,128,0.3)'; g.fillRect(px + 2 + hash(i, 7) * (w - 4), py + 2 + hash(7, i) * (h - 4), 1.6, 1); }
+  const g = p.g, seed = Math.round(px * 7 + py * 3 + w);
+  // overlapping blots, fainter towards the outside, so there is no box edge
+  const n = Math.max(6, Math.round((w * h) / 40));
+  for (let pass = 0; pass < 2; pass++) {
+    g.fillStyle = pass ? col : col.replace(/[\d.]+\)$/, '0.22)');
+    for (let i = 0; i < n; i++) {
+      const cx = px + w * (0.15 + hash(seed + i, 3) * 0.7), cy = py + h * (0.15 + hash(seed + i, 4) * 0.7);
+      // kept inside the rectangle, so the sprite's edge never cuts a blot straight
+      const rx = Math.min(w * (0.22 + hash(seed + i, 5) * 0.18) * (pass ? 0.8 : 1.1), cx - px, px + w - cx), ry = Math.min(h * (0.22 + hash(seed + i, 6) * 0.18) * (pass ? 0.8 : 1.1), cy - py, py + h - cy);
+      g.beginPath(); g.ellipse(cx, cy, rx, ry, 0, 0, 6.3); g.fill();
+    }
+  }
+  for (let i = 0; i < (w * h) / 26; i++) { g.fillStyle = hash(i, 51) > 0.5 ? 'rgba(80,60,36,0.28)' : 'rgba(196,174,128,0.3)'; g.fillRect(px + 3 + hash(i, 7) * (w - 6), py + 3 + hash(7, i) * (h - 6), 1.6, 1); }
 }
 const STONE = PAL.stone;
 
@@ -300,29 +311,103 @@ export function drawBuilding(p: Painter, type: string, variant = 'h') {
   const stoneCol = turf ? '#9a9388' : st.roofShape === 'pointed' ? '#b4ad9d' : STONE;
   switch (type) {
     case 'farm': {
-      // tilled earth, ridged rows of grain and a wattle fence: all flat, so all on the ground layer
-      g.fillStyle = PAL.tilled; g.beginPath(); g.roundRect(1.5, top + 1.5, W - 3, H - 3, 3); g.fill();
-      const rows = 11, rh = (H - 11) / rows;
+      // A field worked by hand: tilled earth that fades into the trodden headland, furrows that
+      // follow the lie of the land, crops that grow unevenly with gaps, and only a stretch of
+      // fence. variant 'f0'..'f3' (chosen from the farm's position) picks the crop and layout;
+      // a trailing 'e' is a harvested-out field of stubble. Everything flat is on the ground layer.
+      const vm = /^f(\d)(e?)$/.exec(variant), V = vm ? +vm[1] % 4 : 0, spent = !!(vm && vm[2]);
+      const seed = 31 + V * 97;
+      const h = (a: number, b: number) => hash(seed + a, b);
+      const fx0 = 4, fy0 = top + 4, fw = W - 8, fh = H - 8;
+      // the outline wanders a little, so the field is not a box
+      const edge = (inset: number) => {
+        const pts: number[] = [];
+        const n = 7;
+        const side = (ax: number, ay: number, bx: number, by: number, k: number) => { for (let i = 0; i < n; i++) { const t = i / n, j = (h(k, i) - 0.5) * 3.2; pts.push(ax + (bx - ax) * t + (ay === by ? 0 : j), ay + (by - ay) * t + (ay === by ? j : 0)); } };
+        side(fx0 + inset, fy0 + inset, fx0 + fw - inset, fy0 + inset, 1); side(fx0 + fw - inset, fy0 + inset, fx0 + fw - inset, fy0 + fh - inset, 2);
+        side(fx0 + fw - inset, fy0 + fh - inset, fx0 + inset, fy0 + fh - inset, 3); side(fx0 + inset, fy0 + fh - inset, fx0 + inset, fy0 + inset, 4);
+        return pts;
+      };
+      // trodden headland, then soil in two steps so the edge is soft
+      poly(g, edge(-3.5), 'rgba(112,92,60,0.18)'); poly(g, edge(-1.5), 'rgba(106,84,54,0.32)');
+      const soil = spent ? '#7c6446' : ['#6f5536', '#735838', '#6c5235', '#76593a'][V];
+      poly(g, edge(0.5), soil);
+      // soil tone drifts across the field
+      for (let i = 0; i < 26; i++) { const r = 6 + h(10, i) * 12; g.fillStyle = h(11, i) > 0.5 ? 'rgba(150,120,80,0.10)' : 'rgba(50,36,22,0.10)'; g.beginPath(); g.ellipse(fx0 + 6 + h(12, i) * (fw - 12), fy0 + 6 + h(13, i) * (fh - 12), r, r * 0.7, h(14, i) * 3, 0, 6.3); g.fill(); }
+      g.save(); path(g, edge(1)); g.clip();
+      // furrows: across the view or along it, gently bowed
+      const across = V % 2 === 0, rows = across ? 12 + (V >> 1) * 2 : 13, bow = (h(20, 0) - 0.5) * 5;
+      const span = across ? fh : fw, gap = span / rows;
+      const at = (i: number, t: number) => { const off = i * gap + gap * 0.5 + Math.sin(t * Math.PI) * bow; return across ? [fx0 + t * fw, fy0 + off] : [fx0 + off, fy0 + t * fh]; };
       for (let i = 0; i < rows; i++) {
-        const y = top + 6 + i * rh;
-        g.fillStyle = shade(PAL.tilled, -0.22); g.fillRect(5, y + rh - 1.5, W - 10, 1.5);
-        g.fillStyle = shade(PAL.tilled, 0.1); g.fillRect(5, y, W - 10, 1);
-        for (let c = 0; c < (W - 12) / 2.6; c++) {
-          const t = hash(i * 7 + 1, c), ripe = hash(c >> 3, i >> 1) > 0.42;
-          g.fillStyle = ripe ? (t > 0.5 ? '#e2c658' : '#cfae46') : t > 0.5 ? '#92b44e' : '#7aa044';
-          g.fillRect(6 + c * 2.6 + (t - 0.5) * 0.6, y + 0.6 + t * 0.8, 2.2, rh - 2.2);
-          if (ripe && t > 0.7) { g.fillStyle = '#f0dc86'; g.fillRect(6 + c * 2.6 + (t - 0.5), y + 1 + t * 1.2, 1.7, 0.9); }
+        // ridge lit on its upper-left side, furrow shaded below it
+        for (const [d, col, wdt] of [[gap * 0.32, 'rgba(40,28,16,0.38)', gap * 0.34], [-gap * 0.12, 'rgba(170,138,96,0.22)', gap * 0.2]] as [number, string, number][]) {
+          g.strokeStyle = col; g.lineWidth = wdt; g.beginPath();
+          for (let s = 0; s <= 8; s++) { const [px, py] = at(i, s / 8); if (s) g.lineTo(px + (across ? 0 : d), py + (across ? d : 0)); else g.moveTo(px + (across ? 0 : d), py + (across ? d : 0)); }
+          g.stroke();
         }
       }
-      g.strokeStyle = shade(PAL.tilled, -0.35); g.lineWidth = 1; g.beginPath(); g.roundRect(3.5, top + 3.5, W - 7, H - 7, 2); g.stroke();
-      fence(x, 2.5, top + 4.5, W - 2.5, top + 4.5); fence(x, 2.5, top + H - 1.5, W * 0.36, top + H - 1.5); fence(x, W * 0.64, top + H - 1.5, W - 2.5, top + H - 1.5);
-      for (let i = 0; i <= 4; i++) { const fy = top + 6 + (i * (H - 9)) / 4; line(x, 2.5, fy, 2.5, fy - 5.6, PAL.wood, 1.4); line(x, W - 2.5, fy, W - 2.5, fy - 5.6, PAL.wood, 1.4); }
-      // scarecrow wearing the owner's colour, and a stook of sheaves
-      const sx = W - 17, sy = top + H - 11;
-      line(x, sx, sy, sx, sy - 17, PAL.wood, 1.6); line(x, sx - 6.5, sy - 11.5, sx + 6.5, sy - 11.5, PAL.wood, 1.4);
-      rrect(x, sx - 3.6, sy - 12.6, 7.2, 8.4, 1.5, color); x.fillStyle = 'rgba(0,0,0,0.2)'; x.fillRect(sx + 0.8, sy - 12.6, 2.8, 8.4);
-      circ(x, sx, sy - 16, 2.7, '#d9bd76'); x.fillStyle = '#6b4a2b'; x.beginPath(); x.ellipse(sx, sy - 18, 4.4, 1.3, 0, 0, 6.3); x.fill(); rrect(x, sx - 2.2, sy - 21, 4.4, 3, 1.2, '#7a5530');
-      for (const [hx, hy] of [[13, top + H - 9], [19, top + H - 8]]) { poly(x, [hx - 3.4, hy, hx - 1, hy - 8.5, hx + 1, hy - 8.5, hx + 3.4, hy], '#d6b750'); line(x, hx - 2.2, hy - 4.6, hx + 2.2, hy - 4.6, '#8a6a2c', 0.9); x.fillStyle = 'rgba(255,255,255,0.25)'; x.fillRect(hx - 1.6, hy - 8, 0.8, 7); }
+      // clods and stones turned up by the plough
+      for (let i = 0; i < 70; i++) { g.fillStyle = h(30, i) > 0.82 ? 'rgba(160,150,132,0.7)' : h(30, i) > 0.4 ? 'rgba(48,34,20,0.35)' : 'rgba(150,118,80,0.35)'; g.fillRect(fx0 + h(31, i) * fw, fy0 + h(32, i) * fh, 1 + h(33, i) * 0.8, 0.8); }
+      // crops: plants along each ridge, in patches of better and worse growth, with gaps
+      const crop = spent ? null : [
+        { a: '#b39a52', b: '#9c8644', hi: '#d2bd72', tall: 5.5, step: 2.1 }, // wheat, nearly ripe
+        { a: '#7f9a4c', b: '#6c8742', hi: '#a2b866', tall: 4.2, step: 2.3 }, // young barley
+        { a: '#a3974e', b: '#87884a', hi: '#c4b468', tall: 5, step: 2.2 },   // oats, turning
+        { a: '#5f7f3e', b: '#4f6e36', hi: '#86a456', tall: 2.6, step: 4.2 }, // beans / turnips in clumps
+      ][V];
+      for (let i = 0; i < rows; i++) {
+        const len = across ? fw : fh, n = Math.floor(len / (crop ? crop.step : 3.2));
+        for (let c = 0; c < n; c++) {
+          const t = (c + 0.5 + (h(40 + i, c) - 0.5) * 0.6) / n;
+          const [px, py] = at(i, t);
+          // growth: a broad patchiness, then single gaps
+          const patch = hash(seed + Math.floor(px / 22) * 7, Math.floor(py / 20) * 13 + 5), g1 = h(50 + i, c);
+          if (spent) {
+            // stubble: short pale stalks, many missing
+            if (g1 < 0.45) continue;
+            g.fillStyle = g1 > 0.8 ? '#c9b27a' : '#a8925e'; g.fillRect(px, py - 1.6, 0.7, 1.6);
+            continue;
+          }
+          const cp = crop!;
+          if (g1 < 0.12 + (1 - patch) * 0.22) continue;
+          const tall = cp.tall * (0.55 + patch * 0.45) * (0.8 + h(60 + i, c) * 0.4);
+          const col = h(70 + i, c) > 0.5 ? cp.a : cp.b;
+          if (V === 3) {
+            // low leafy clumps
+            ell(g, px + 0.6, py + 0.6, 1.9, 1.1, 'rgba(30,24,12,0.35)');
+            ell(g, px, py - 0.4, 1.8 * (0.7 + patch * 0.4), 1.3, col); ell(g, px - 0.5, py - 0.9, 0.9, 0.6, cp.hi);
+            continue;
+          }
+          // a tuft of stalks leaning a little with the wind, shadow side to the right
+          g.lineWidth = 0.75;
+          for (let k = 0; k < 3; k++) {
+            const ox = (k - 1) * 0.8, lean = 0.6 + (h(80 + k, c + i * 40) - 0.5) * 1.2;
+            g.strokeStyle = k === 2 ? cp.b : col; g.beginPath(); g.moveTo(px + ox, py); g.lineTo(px + ox + lean, py - tall * (0.8 + k * 0.1)); g.stroke();
+          }
+          if (V !== 1 && h(90 + i, c) > 0.35) { g.fillStyle = cp.hi; g.fillRect(px + 0.3, py - tall - 0.4, 1.1, 1.4); }
+        }
+      }
+      // a few weeds and poppies at the margins
+      for (let i = 0; i < 14; i++) { const ex = h(100, i) > 0.5, px = ex ? fx0 + 2 + h(101, i) * (fw - 4) : fx0 + (h(102, i) > 0.5 ? fw - 3 : 2), py = ex ? fy0 + (h(103, i) > 0.5 ? fh - 2 : 3) : fy0 + 3 + h(104, i) * (fh - 6); g.fillStyle = 'rgba(86,120,56,0.8)'; g.fillRect(px, py - 2, 0.8, 2.2); if (h(105, i) > 0.75 && !spent) circ(g, px + 0.4, py - 2.3, 0.8, '#b8463a'); }
+      g.restore();
+      // the farmer's things: sheaves when ripe or harvested, a basket, a scarecrow in the owner's colour
+      const stooks = spent ? [[16, top + 30], [24, top + 62], [70, top + 44]] : V === 0 || V === 2 ? [[14 + V * 18, top + H - 12], [21 + V * 18, top + H - 10]] : [];
+      for (const [hx, hy] of stooks) { ell(x, hx + 1.4, hy + 0.6, 4, 1.3, 'rgba(0,0,0,0.2)'); poly(x, [hx - 3.4, hy, hx - 1, hy - 8, hx + 1, hy - 8, hx + 3.4, hy], spent ? '#bfa45e' : '#c4a752'); line(x, hx - 2.2, hy - 4.4, hx + 2.2, hy - 4.4, '#7d6230', 0.9); x.fillStyle = 'rgba(0,0,0,0.18)'; x.fillRect(hx + 0.6, hy - 7.5, 1.6, 7); }
+      const scx = [W - 18, 22, W - 26, 30][V], scy = top + [H - 14, 34, 40, H - 20][V];
+      ell(x, scx + 3, scy + 0.5, 4.5, 1.2, 'rgba(0,0,0,0.2)');
+      line(x, scx, scy, scx, scy - 17, PAL.wood, 1.6); line(x, scx - 6.5, scy - 11.5 + (V - 1.5) * 0.4, scx + 6.5, scy - 11.5 - (V - 1.5) * 0.4, PAL.wood, 1.4);
+      rrect(x, scx - 3.6, scy - 12.6, 7.2, 8.4, 1.5, color); x.fillStyle = 'rgba(0,0,0,0.22)'; x.fillRect(scx + 0.8, scy - 12.6, 2.8, 8.4);
+      circ(x, scx, scy - 16, 2.7, '#d0b676'); x.fillStyle = '#5e4128'; x.beginPath(); x.ellipse(scx, scy - 18, 4.4, 1.3, 0, 0, 6.3); x.fill(); rrect(x, scx - 2.2, scy - 21, 4.4, 3, 1.2, '#6e4c2c');
+      // a stretch of wattle fence along one or two sides, with a leaning post or two where it stops
+      const runs: [number, number, number, number][] = [
+        [[3, top + 5, W * 0.62, top + 5], [3, top + 5, 3, top + H * 0.55]],
+        [[W * 0.3, top + 5, W - 3, top + 5]],
+        [[3, top + 5, 3, top + H - 3], [3, top + H - 3, W * 0.4, top + H - 3]],
+        [[W - 3, top + 8, W - 3, top + H * 0.7], [W * 0.15, top + 5, W * 0.45, top + 5]],
+      ][V] as [number, number, number, number][];
+      for (const [ax, ay, bx, by] of runs) fence(x, ax, ay, bx, by);
+      for (let i = 0; i < 2; i++) { const px = [W - 6, 8, W - 8, 10][(V + i) % 4], py = top + [H - 4, H - 6, 9, H - 5][(V + i * 2) % 4], lean = (h(110, i) - 0.5) * 3; line(x, px, py, px + lean, py - 6, PAL.wood, 1.5); }
       break;
     }
     case 'palisade': {
