@@ -25,7 +25,7 @@ export type Order =
   | { t: 'attack'; id: number }
   | { t: 'hunt'; id: number }
   /** node = resource node id or farm building id (0 for a tree at tx,ty). phase 0 go, 1 work, 2 return */
-  | { t: 'gather'; kind: Res; node: number; tx: number; ty: number; phase: number; drop: number; miss?: number; bad?: number; cut?: number }
+  | { t: 'gather'; kind: Res; node: number; tx: number; ty: number; phase: number; drop: number; miss?: number; bad?: number; cut?: number; /** free tile beside the source to work from */ sx?: number; sy?: number }
   | { t: 'build'; id: number }
   | { t: 'repair'; id: number }
   | { t: 'garrison'; id: number }

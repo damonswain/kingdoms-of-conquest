@@ -27,11 +27,56 @@ export function gatherRate(g: Game, u: Unit, src: 'berries' | 'farm' | 'carcass'
   return r;
 }
 
-/** Nearest harvestable tree (with a free neighbouring tile) around a point. */
-export function findTreeNear(g: Game, x: number, y: number, maxR: number, seen: Uint8Array | null = null): { x: number; y: number } | null {
+// ---- how many villagers are working each source ----------------------------------------
+// Derived from the units' gather orders (keyed by the source's tile), rebuilt once a tick and
+// kept up to date by the planners and `retarget` within the tick. Farms are not counted.
+const loads = new WeakMap<Game, { tick: number; m: Map<number, number> }>();
+export function sourceLoad(g: Game): Map<number, number> {
+  let c = loads.get(g);
+  if (!c || c.tick !== g.s.tick) {
+    const m = new Map<number, number>();
+    for (const u of g.s.units) {
+      const o = u.order;
+      if (u.dead || o?.t !== 'gather' || o.node < 0 || o.phase === 3 || (o.node > 0 && !g.nodes.has(o.node))) continue;
+      const k = o.ty * W + o.tx;
+      m.set(k, (m.get(k) ?? 0) + 1);
+    }
+    c = { tick: g.s.tick, m };
+    loads.set(g, c);
+  }
+  return c.m;
+}
+/** Record that one more (d = 1) or one fewer (d = -1) villager works the source at (tx,ty). */
+export function addLoad(g: Game, tx: number, ty: number, d: number) {
+  const m = sourceLoad(g), k = ty * W + tx;
+  m.set(k, Math.max(0, (m.get(k) ?? 0) + d));
+}
+/** Count a freshly given gather order. */
+export function noteGather(g: Game, o: Order | null | undefined) {
+  if (o?.t === 'gather' && o.node >= 0 && !g.buildings.has(o.node)) addLoad(g, o.tx, o.ty, 1);
+}
+const crowdOf = (type: string) => ECONOMY.crowd[type] ?? 3;
+/**
+ * How many tiles further a villager will walk to avoid company: each villager already on a
+ * source counts as 1.5 tiles, and every one at or beyond the comfortable number 3 tiles more.
+ * Gathering is not slowed by company, so the detour is kept short: throughput must not fall.
+ */
+export function crowdCost(n: number, type: string): number {
+  const cap = crowdOf(type);
+  return n * 1.5 + (n >= cap ? (n - cap + 1) * 3 : 0);
+}
+
+/**
+ * Nearest harvestable tree (with a free neighbouring tile) around a point. With `spread`, the
+ * villagers already on a tree count as extra distance (crowdCost), so newcomers spread out
+ * over the trees close by instead of piling onto one.
+ */
+export function findTreeNear(g: Game, x: number, y: number, maxR: number, seen: Uint8Array | null = null, spread = false): { x: number; y: number } | null {
   const s = g.s, cx = x | 0, cy = y | 0;
+  const load = spread ? sourceLoad(g) : null;
+  let best: { x: number; y: number } | null = null, bs = 1e9;
   for (let r = 0; r <= maxR; r++) {
-    let best: { x: number; y: number } | null = null, bd = 1e9;
+    if (best && r > bs) break;
     for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
       if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
       const tx = cx + dx, ty = cy + dy;
@@ -39,23 +84,51 @@ export function findTreeNear(g: Game, x: number, y: number, maxR: number, seen: 
       const i = ty * W + tx;
       if (s.treeKind[i] !== 1 || (seen && !seen[i])) continue;
       if (g.blocked[i - 1] && g.blocked[i + 1] && g.blocked[i - W] && g.blocked[i + W]) continue;
-      const d = dx * dx + dy * dy;
-      if (d < bd) { bd = d; best = { x: tx, y: ty }; }
+      const d = Math.sqrt(dx * dx + dy * dy), n = load?.get(i) ?? 0;
+      const sc = d + (n ? crowdCost(n, 'tree') : 0);
+      if (sc < bs) { bs = sc; best = { x: tx, y: ty }; }
     }
-    if (best) return best;
+    if (best && !load) return best;
   }
-  return null;
+  return best;
+}
+
+/**
+ * Where to found a lumber camp: a reachable-looking tree near (x,y) with plenty of forest
+ * around it, so the camp is not built beside a lone tree that is gone in a minute. Each
+ * missing tree in the 7×7 block around it counts as 0.8 tiles of extra distance.
+ */
+export function findForestNear(g: Game, x: number, y: number, maxR: number, seen: Uint8Array | null = null): { x: number; y: number } | null {
+  const s = g.s, cx = x | 0, cy = y | 0;
+  let best: { x: number; y: number } | null = null, bs = 1e9;
+  for (let ty = Math.max(1, cy - maxR); ty <= Math.min(H - 2, cy + maxR); ty++) for (let tx = Math.max(1, cx - maxR); tx <= Math.min(W - 2, cx + maxR); tx++) {
+    const i = ty * W + tx;
+    if (s.treeKind[i] !== 1 || (seen && !seen[i])) continue;
+    if (g.blocked[i - 1] && g.blocked[i + 1] && g.blocked[i - W] && g.blocked[i + W]) continue;
+    const d = Math.hypot(tx - cx, ty - cy);
+    if (d > maxR || d >= bs) continue;
+    let n = 0;
+    for (let yy = Math.max(0, ty - 3); yy <= Math.min(H - 1, ty + 3); yy++) for (let xx = Math.max(0, tx - 3); xx <= Math.min(W - 1, tx + 3); xx++) if (s.treeKind[yy * W + xx] === 1) n++;
+    const sc = d + (24 - Math.min(24, n)) * 0.8;
+    if (sc < bs) { bs = sc; best = { x: tx, y: ty }; }
+  }
+  return best;
 }
 
 /** Depleted berry bushes cannot be picked again until they have regrown to half. */
 export const harvestable = (n: ResNode) => n.amount > 0 && !(n.type === 'berries' && n.regrowAt > 0);
 
-export function findNodeNear(g: Game, x: number, y: number, types: string[], maxR: number, seen: Uint8Array | null = null): ResNode | null {
-  let best: ResNode | null = null, bd = maxR * maxR;
+/** Nearest harvestable node of the given types. With `spread`, crowded nodes count as further away (see findTreeNear). */
+export function findNodeNear(g: Game, x: number, y: number, types: string[], maxR: number, seen: Uint8Array | null = null, spread = false): ResNode | null {
+  const load = spread ? sourceLoad(g) : null;
+  let best: ResNode | null = null, bd = 1e9;
   for (const n of g.s.nodes) {
     if (!harvestable(n) || !types.includes(n.type) || (seen && !seen[n.y * W + n.x])) continue;
-    const d = (n.x - x) ** 2 + (n.y - y) ** 2;
-    if (d < bd) { bd = d; best = n; }
+    const d = Math.hypot(n.x - x, n.y - y);
+    if (d >= maxR) continue;
+    const k = load?.get(n.y * W + n.x) ?? 0;
+    const sc = d + (k ? crowdCost(k, n.type) : 0);
+    if (sc < bd) { bd = sc; best = n; }
   }
   return best;
 }
@@ -104,11 +177,19 @@ const NX = [1, -1, 0, 0, 1, 1, -1, -1], NY = [0, 0, 1, -1, 1, -1, 1, -1];
 export const GATHER_RANGE = 40;
 export function findReachableSource(g: Game, u: Unit, kind: Res, range = GATHER_RANGE): { tree?: { x: number; y: number }; node?: ResNode } | null {
   const s = g.s, seen = u.owner === 0 ? s.explored : null;
-  const run = ++bfsRun;
-  let head = 0, tail = 0;
+  const run = ++bfsRun, load = sourceLoad(g);
+  // walking distance plus company (crowdCost): the flood goes on until nothing cheaper can turn up
+  let best: { tree?: { x: number; y: number }; node?: ResNode } | null = null, bc = 1e9;
+  const offer = (i: number, type: string, level: number, r: { tree?: { x: number; y: number }; node?: ResNode }) => {
+    const n = load.get(i) ?? 0, c = level + (n ? crowdCost(n, type) : 0);
+    if (c < bc) { bc = c; best = r; }
+  };
+  let head = 0, tail = 0, level = 0, levelEnd = 1;
   const sx = u.x | 0, sy = u.y | 0, start = sy * W + sx;
   bfsQueue[tail++] = start; bfsMark[start] = run;
   while (head < tail) {
+    if (head === levelEnd) { level++; levelEnd = tail; }
+    if (level >= bc) break;
     const cur = bfsQueue[head++];
     const cx = cur % W, cy = (cur / W) | 0;
     for (let d = 0; d < 8; d++) {
@@ -116,10 +197,11 @@ export function findReachableSource(g: Game, u: Unit, kind: Res, range = GATHER_
       if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
       const ni = ny * W + nx;
       if (seen && !seen[ni]) continue;
-      if (kind === 'wood') { if (s.treeKind[ni] === 1) return { tree: { x: nx, y: ny } }; }
-      else if (g.tileNode[ni]) {
+      if (kind === 'wood') {
+        if (s.treeKind[ni] === 1) offer(ni, 'tree', level, { tree: { x: nx, y: ny } });
+      } else if (g.tileNode[ni]) {
         const n = g.nodes.get(g.tileNode[ni]);
-        if (n && n.type === kind && harvestable(n)) return { node: n };
+        if (n && n.type === kind && harvestable(n)) offer(n.y * W + n.x, n.type, level, { node: n });
       }
     }
     for (let d = 0; d < 4; d++) {
@@ -130,7 +212,7 @@ export function findReachableSource(g: Game, u: Unit, kind: Res, range = GATHER_
       bfsMark[ni] = run; bfsQueue[tail++] = ni;
     }
   }
-  return null;
+  return best;
 }
 
 /**
@@ -183,21 +265,67 @@ function sourceValid(g: Game, u: Unit, o: GatherOrder): boolean {
 
 /** Find a replacement for an exhausted or unreachable source. */
 function retarget(g: Game, u: Unit, o: GatherOrder): boolean {
-  u.path = null; u.gk = -1;
+  u.path = null; u.gk = -1; o.sx = o.sy = undefined;
+  // this villager no longer counts against its old source while it looks for another
+  if (o.node >= 0 && !g.buildings.has(o.node)) addLoad(g, o.tx, o.ty, -1);
   if (o.kind !== 'food') {
     const r = findReachableSource(g, u, o.kind);
     if (!r) return false;
     if (r.tree) { o.node = 0; o.tx = r.tree.x; o.ty = r.tree.y; }
     else { o.node = r.node!.id; o.tx = r.node!.x; o.ty = r.node!.y; }
+    addLoad(g, o.tx, o.ty, 1);
     return true;
   }
   {
     const f = findFarmNear(g, u, o.tx, o.ty, 14);
-    const n = findNodeNear(g, o.tx, o.ty, ['berries', 'carcass'], 14);
-    if (n && (!f || Math.hypot(n.x - o.tx, n.y - o.ty) < distRect(o.tx, o.ty, f))) { o.node = n.id; o.tx = n.x; o.ty = n.y; return true; }
+    const n = findNodeNear(g, o.tx, o.ty, ['berries', 'carcass'], 14, null, true);
+    if (n && (!f || Math.hypot(n.x - o.tx, n.y - o.ty) < distRect(o.tx, o.ty, f))) { o.node = n.id; o.tx = n.x; o.ty = n.y; addLoad(g, o.tx, o.ty, 1); return true; }
     if (f) { o.node = f.id; o.tx = f.x + 1; o.ty = f.y + 1; return true; }
   }
   return false;
+}
+
+/** Villagers other than `u` working from the tile at (x,y). */
+function workingAt(g: Game, u: Unit, x: number, y: number): number {
+  let n = 0;
+  g.forNear(x + 0.5, y + 0.5, 1.2, (w) => { if (w !== u && !w.dead && (w.x | 0) === x && (w.y | 0) === y && w.order?.t === 'gather' && w.order.phase === 1) n++; });
+  return n;
+}
+
+/**
+ * Arrived beside a source where someone already works from the same tile: the free tile
+ * around the source with the fewest workers, nearest first; null when this one is as good.
+ */
+function freeSide(g: Game, u: Unit, o: GatherOrder): { x: number; y: number } | null {
+  const here = workingAt(g, u, u.x | 0, u.y | 0);
+  if (here === 0) return null;
+  let best: { x: number; y: number } | null = null, bn = here, bd = 1e9;
+  for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+    const x = o.tx + dx, y = o.ty + dy;
+    if ((dx === 0 && dy === 0) || (x === (u.x | 0) && y === (u.y | 0)) || !g.canStand(x + 0.5, y + 0.5, u.owner)) continue;
+    const n = workingAt(g, u, x, y), d = Math.hypot(x + 0.5 - u.x, y + 0.5 - u.y);
+    if (n < bn || (n === bn && best && d < bd)) { bn = n; bd = d; best = { x, y }; }
+  }
+  return best;
+}
+
+/** Too many on this source already: a less crowded one of the same kind close by, or false. */
+function spreadOut(g: Game, u: Unit, o: GatherOrder): boolean {
+  if (o.node < 0 || g.buildings.has(o.node)) return false;
+  const load = sourceLoad(g), k = o.ty * W + o.tx;
+  const type = o.node === 0 ? 'tree' : g.nodes.get(o.node)?.type ?? '';
+  if ((load.get(k) ?? 0) <= crowdOf(type)) return false;
+  const seen = u.owner === 0 ? g.s.explored : null;
+  let tx = -1, ty = -1, node = 0;
+  // counted without this villager, as the alternatives are
+  addLoad(g, o.tx, o.ty, -1);
+  if (o.node === 0) { const t = findTreeNear(g, u.x, u.y, 4, seen, true); if (t) { tx = t.x; ty = t.y; } }
+  else { const n = findNodeNear(g, u.x, u.y, [type], 5, seen, true); if (n) { tx = n.x; ty = n.y; node = n.id; } }
+  addLoad(g, o.tx, o.ty, 1);
+  if (tx < 0 || (tx === o.tx && ty === o.ty)) return false;
+  addLoad(g, o.tx, o.ty, -1); addLoad(g, tx, ty, 1);
+  o.tx = tx; o.ty = ty; o.node = node; o.sx = o.sy = undefined; u.path = null; u.gk = -1;
+  return true;
 }
 
 /** Nothing left to gather: bring home what is being carried, then stand idle where the player can see it. */
@@ -231,7 +359,21 @@ export function doGather(g: Game, u: Unit, o: GatherOrder, dt: number, st: UStat
     // "next to it" is exactly the pathfinder's goal (any tile touching the source), so a villager
     // that arrives off-centre starts work instead of being told it has arrived but is too far away
     const near = Math.abs((u.x | 0) - o.tx) <= 1 && Math.abs((u.y | 0) - o.ty) <= 1;
-    if (near) { o.phase = 1; o.miss = 0; u.path = null; if (o.tx + 0.5 !== u.x) u.face = o.tx + 0.5 > u.x ? 1 : -1; }
+    if (o.sx !== undefined && o.sy !== undefined) {
+      // walking round to a free side of the source; if it cannot be reached, work from here
+      if ((u.x | 0) !== o.sx || (u.y | 0) !== o.sy) {
+        if (!approach(g, u, o.sx, o.sy, o.sx, o.sy, 0, step)) return;
+        o.miss = (o.miss ?? 0) + 1; u.path = null; u.gk = -1;
+      }
+      o.sx = o.sy = undefined;
+      if (!near) return;
+    }
+    if (near) {
+      if (spreadOut(g, u, o)) return;
+      const side = (o.miss ?? 0) < 2 ? freeSide(g, u, o) : null;
+      if (side) { o.sx = side.x; o.sy = side.y; u.path = null; u.gk = -1; return; }
+      o.phase = 1; o.miss = 0; u.path = null; if (o.tx + 0.5 !== u.x) u.face = o.tx + 0.5 > u.x ? 1 : -1;
+    }
     else if (approach(g, u, o.tx, o.ty, o.tx, o.ty, 1, step)) {
       // could not get next to it: walk to the nearest source that can be reached instead
       o.miss = (o.miss ?? 0) + 1;
@@ -378,10 +520,10 @@ function autoWork(g: Game, u: Unit, b: Building) {
   const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
   let o: Order | null = null;
   if (b.type === 'farm') o = gatherOrderFor(g, { farm: b });
-  else if (b.type === 'lumberCamp') { const t = findTreeNear(g, cx, cy, 12); if (t) o = gatherOrderFor(g, { tree: t }); }
-  else if (b.type === 'miningCamp') { const n = findNodeNear(g, cx, cy, ['gold', 'stone'], 10); if (n) o = gatherOrderFor(g, { node: n }); }
-  else if (b.type === 'mill') { const n = findNodeNear(g, cx, cy, ['berries'], 10); if (n) o = gatherOrderFor(g, { node: n }); }
-  if (o) u.order = o;
+  else if (b.type === 'lumberCamp') { const t = findTreeNear(g, cx, cy, 12, null, true); if (t) o = gatherOrderFor(g, { tree: t }); }
+  else if (b.type === 'miningCamp') { const n = findNodeNear(g, cx, cy, ['gold', 'stone'], 10, null, true); if (n) o = gatherOrderFor(g, { node: n }); }
+  else if (b.type === 'mill') { const n = findNodeNear(g, cx, cy, ['berries'], 10, null, true); if (n) o = gatherOrderFor(g, { node: n }); }
+  if (o) { u.order = o; noteGather(g, o); }
 }
 
 export function doRepair(g: Game, u: Unit, o: Extract<Order, { t: 'repair' }>, dt: number, st: UStats) {

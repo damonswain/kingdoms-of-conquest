@@ -15,4 +15,6 @@ export const ECONOMY = {
   tradeGoldPerMinute: 30, // per market (max 3) for each partner in a trade agreement
   marketLot: 100,
   marketFee: 0.3,
+  /** Villagers that work one tree, bush, carcass or deposit tile comfortably; more look for another source nearby. */
+  crowd: { tree: 2, berries: 3, carcass: 4, gold: 3, stone: 3 } as Record<string, number>,
 };

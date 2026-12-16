@@ -13,7 +13,7 @@ import { PERSONALITIES, type PersonalityCfg } from '../config/aiPersonalities';
 import { give, placeBuilding, train, research, ageUp, orderMove } from '../core/commands';
 import { canPlace } from '../entities/factory';
 import { buildingMaxHp, garrisonCapacity, isStronghold, unitStats } from '../entities/stats';
-import { findNodeNear, findTreeNear, findFarmNear, gatherOrderFor, harvestable } from '../resources/gathering';
+import { findNodeNear, findTreeNear, findFarmNear, gatherOrderFor, harvestable, sourceLoad, noteGather, crowdCost, findForestNear } from '../resources/gathering';
 import { trainProblem, techProblem, techCost } from '../systems/buildings';
 import { releaseUnit } from '../healing/garrison';
 import { archerSteps, mansWalls, volleyCapable } from '../combat/volley';
@@ -143,13 +143,19 @@ function dropDist(c: Base, kinds: string[], x: number, y: number): number {
   return bd;
 }
 
+/** Give a gather order and count the villager against its source at once, so the next one spreads out. */
+function work(g: Game, v: Unit, o: ReturnType<typeof gatherOrderFor>) {
+  give(g, v, o!);
+  noteGather(g, v.order);
+}
+
 /** Put one villager to work on a resource, founding a farm or drop-off camp when that is the sensible thing to do. */
 export function assignGather(g: Game, c: Base, v: Unit, kind: Res): boolean {
   const { home, p, seen } = c;
   if (kind === 'food') {
-    const n = findNodeNear(g, home.x, home.y, ['berries', 'carcass'], 17, seen);
+    const n = findNodeNear(g, home.x, home.y, ['berries', 'carcass'], 17, seen, true);
     const onNodes = c.vils.filter((u) => u.order?.t === 'gather' && u.order.kind === 'food' && g.nodes.has(u.order.node)).length;
-    if (n && onNodes < 7) { give(g, v, gatherOrderFor(g, { node: n })!); return true; }
+    if (n && onNodes < 7) { work(g, v, gatherOrderFor(g, { node: n })!); return true; }
     if (c.hunt && c.vils.filter((u) => u.order?.t === 'hunt').length < 3) {
       let deer: Unit | null = null, bd = 13 * 13;
       g.forNear(home.x, home.y, 13, (a) => {
@@ -161,7 +167,7 @@ export function assignGather(g: Game, c: Base, v: Unit, kind: Res): boolean {
       if (deer) { give(g, v, { t: 'hunt', id: (deer as Unit).id }); return true; }
     }
     const f = findFarmNear(g, v, home.x, home.y, 40);
-    if (f) { give(g, v, gatherOrderFor(g, { farm: f })!); return true; }
+    if (f) { work(g, v, gatherOrderFor(g, { farm: f })!); return true; }
     const unfinished = c.pending.filter((b) => b.type === 'farm').length;
     if (c.canBuild && unfinished < 3 && p.res.wood >= 60) {
       const mill = (c.B.mill ?? [])[0];
@@ -169,7 +175,7 @@ export function assignGather(g: Game, c: Base, v: Unit, kind: Res): boolean {
       const b = build(g, c, 'farm', at.x, at.y, 3, 16, [v], 0, 'economy');
       if (b) return true;
     }
-    if (n) { give(g, v, gatherOrderFor(g, { node: n })!); return true; }
+    if (n) { work(g, v, gatherOrderFor(g, { node: n })!); return true; }
     return false;
   }
   if (kind === 'wood') {
@@ -177,13 +183,14 @@ export function assignGather(g: Game, c: Base, v: Unit, kind: Res): boolean {
     let best: { x: number; y: number } | null = null, bd = 1e9;
     for (const b of [...(c.B.lumberCamp ?? []), ...(c.B.townCenter ?? [])]) {
       if (b.progress < 1) continue;
-      const t = findTreeNear(g, b.x + b.w / 2, b.y + b.h / 2, 12, seen);
+      const t = findTreeNear(g, b.x + b.w / 2, b.y + b.h / 2, 12, seen, true);
       if (!t) continue;
       const d = distRect(t.x, t.y, b);
       if (d < bd) { bd = d; best = t; }
     }
     if (!best || bd > 7) {
-      const t = findTreeNear(g, home.x, home.y, c.far ? 40 : 20, seen);
+      // a new camp goes by a proper stand of trees, not a lone one
+      const t = findForestNear(g, home.x, home.y, c.far ? 40 : 20, seen);
       if (!t) { if (!best) return false; }
       else {
         const campPending = c.pending.some((b) => b.type === 'lumberCamp');
@@ -193,7 +200,7 @@ export function assignGather(g: Game, c: Base, v: Unit, kind: Res): boolean {
         best = best ?? t;
       }
     }
-    give(g, v, gatherOrderFor(g, { tree: best! })!);
+    work(g, v, gatherOrderFor(g, { tree: best! })!);
     return true;
   }
   const n = findDeposit(g, c, kind);
@@ -201,7 +208,7 @@ export function assignGather(g: Game, c: Base, v: Unit, kind: Res): boolean {
   if (c.canBuild && dropDist(c, ['miningCamp', 'townCenter'], n.x, n.y) > 6 && !c.pending.some((b) => b.type === 'miningCamp') && p.res.wood >= 100) {
     if (build(g, c, 'miningCamp', n.x, n.y, 2, 6, [v], 0, 'economy')) return true;
   }
-  give(g, v, gatherOrderFor(g, { node: n })!);
+  work(g, v, gatherOrderFor(g, { node: n })!);
   return true;
 }
 
@@ -237,14 +244,17 @@ export function findDeposit(g: Game, c: Base, kind: Res): ResNode | null {
   const drops: Building[] = [];
   for (const t of ['miningCamp', 'townCenter']) for (const b of c.B[t] ?? []) if (!b.dead) drops.push(b);
   const cand: { n: ResNode; score: number }[] = [];
+  const load = sourceLoad(g);
   for (const n of g.s.nodes) {
     if (n.type !== kind || !harvestable(n) || (seen && !seen[n.y * W + n.x])) continue;
     const dh = Math.hypot(n.x - home.x, n.y - home.y);
     let dd = 1e9;
     for (const b of drops) dd = Math.min(dd, distRect(n.x, n.y, b));
     if (dh > reach && dd > 6) continue;
-    // a deposit by a drop-off is worth a walk of 12 tiles from home; otherwise a camp is needed
-    cand.push({ n, score: dd <= 6 ? dd + dh * 0.25 : 12 + dh });
+    // a deposit by a drop-off is worth a walk of 12 tiles from home; otherwise a camp is needed.
+    // Company on a tile of the deposit counts as a little extra walk, so miners spread over its tiles.
+    const k = load.get(n.y * W + n.x) ?? 0;
+    cand.push({ n, score: (dd <= 6 ? dd + dh * 0.25 : 12 + dh) + (k ? crowdCost(k, kind) : 0) });
   }
   cand.sort((a, b) => a.score - b.score || a.n.id - b.n.id);
   // safety is checked lazily, nearest first; a deposit beside our own drop-off is ours already
