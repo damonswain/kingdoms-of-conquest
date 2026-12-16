@@ -45,7 +45,7 @@ export interface DrawOpts {
 }
 
 interface Fx { kind: string; x: number; y: number; t: number; rank?: number; utype?: string; color?: string; face?: number; a?: number }
-interface Particle { x: number; y: number; z: number; vx: number; vy: number; vz: number; life: number; max: number; color: string; size: number; grav: number }
+interface Particle { x: number; y: number; z: number; vx: number; vy: number; vz: number; life: number; max: number; color: string; size: number; grav: number; puff?: boolean }
 interface Chunk { c: HTMLCanvasElement; used: number; sig: number }
 
 // ------------------------------------------------------------------ tileable value noise
@@ -500,7 +500,7 @@ export class Renderer {
       const age = now - e.t;
       if (age > 1.6) { this.fx.splice(i, 1); continue; }
       if (e.x < vx0 - 1 || e.x > vx1 + 1 || e.y < vy0 - 1 || e.y > vy1 + 1 || !vis[(e.y | 0) * W + (e.x | 0)]) continue;
-      const gx = sx(e.x), gy = sy(e.y), c = Math.cos(e.a ?? 0), len = ts * 0.24;
+      const gx = sx(e.x), gy = sy(e.y), c = Math.cos(e.a ?? 0), len = ts * 0.3;
       const ex = gx - c * len * 0.75, ey = gy - len * 0.62; // the shaft leans back the way it came
       ctx.globalAlpha = Math.min(1, (1.6 - age) * 2.5);
       ctx.strokeStyle = e.rank === 1 ? '#4a3826' : '#cdbb94'; ctx.lineWidth = Math.max(1, ts * 0.04);
@@ -589,7 +589,7 @@ export class Renderer {
         this.flying.delete(p);
         // it lands at the target's feet: scatter it a little so the shafts do not hide under him
         const j = (p.srcId * 7 + Math.round(f.x * 13)) % 11;
-        if (this.fx.length < 380) this.fx.push({ kind: 'stuck', x: f.x + (j - 5) * 0.05 - Math.cos(f.a) * 0.25, y: f.y + 0.12 + (j % 3) * 0.06, t: now, a: f.a, rank: p.kind === 'bolt' ? 1 : 0 });
+        if (this.fx.length < 380) this.fx.push({ kind: 'stuck', x: f.x + (j - 5) * 0.05 - Math.cos(f.a) * 0.25, y: f.y + 0.18 + (j % 3) * 0.06, t: now, a: f.a, rank: p.kind === 'bolt' ? 1 : 0 });
       }
     } else if (this.flying.size) this.flying.clear();
     for (const p of s.projectiles) {
@@ -620,7 +620,8 @@ export class Renderer {
         ctx.globalAlpha = Math.min(1, (1 - p.life / p.max) * 1.6);
         ctx.fillStyle = p.color;
         const r = Math.max(1, p.size * ts);
-        ctx.fillRect(sx(p.x) - r / 2, sy(p.y - p.z) - r / 2, r, r);
+        if (p.puff) { ctx.beginPath(); ctx.arc(sx(p.x), sy(p.y - p.z), r * (0.6 + p.life / p.max), 0, 6.3); ctx.fill(); } // soft dust that spreads as it fades
+        else ctx.fillRect(sx(p.x) - r / 2, sy(p.y - p.z) - r / 2, r, r);
       }
       ctx.globalAlpha = 1;
     }
@@ -867,7 +868,7 @@ export class Renderer {
       // dust kicked up by cavalry at speed
       if (full && o.animate && gfx.particles && cfg.cls === 'cavalry' && u.moving && ((this.frame + u.id) % 8 === 0) && this.parts.length < 300) {
         const wx = u.px + (u.x - u.px) * alpha - u.face * 0.32, wy = yy - 0.02;
-        this.parts.push({ x: wx, y: wy, z: 0.05, vx: -u.face * (0.3 + Math.random() * 0.4), vy: (Math.random() - 0.5) * 0.3, vz: 0.5 + Math.random() * 0.6, life: 0, max: 0.45 + Math.random() * 0.3, color: Math.random() < 0.5 ? 'rgba(184,168,136,0.55)' : 'rgba(150,132,104,0.5)', size: 0.07 + Math.random() * 0.06, grav: 1.5 });
+        this.parts.push({ x: wx, y: wy, z: 0.05, vx: -u.face * (0.3 + Math.random() * 0.4), vy: (Math.random() - 0.5) * 0.3, vz: 0.5 + Math.random() * 0.6, life: 0, max: 0.45 + Math.random() * 0.3, color: Math.random() < 0.5 ? 'rgba(184,168,136,0.45)' : 'rgba(150,132,104,0.4)', size: 0.06 + Math.random() * 0.05, grav: 1.5, puff: true });
       }
       // monks at work
       if (cfg.cls === 'monk' && ord?.t === 'heal' && u.anim > 0 && gfx.particles) { ctx.strokeStyle = 'rgba(160,255,150,0.6)'; ctx.lineWidth = 1.5; const p = (now * 1.4 + u.id) % 1; ctx.beginPath(); ctx.ellipse(x, y, ts * (0.3 + p * 0.5), ts * (0.15 + p * 0.25), 0, 0, 6.3); ctx.stroke(); }
