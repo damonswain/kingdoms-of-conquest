@@ -316,9 +316,10 @@ export class Renderer {
     const rowE = this.rowE, rowW = this.rowW;
     for (let j = 0; j < LW; j++) { let me = 0, mw = 0; for (let i = 0, o = j * LW * NC; i < LW; i++, o += NC) { if (L[o + 6] > me) me = L[o + 6]; if (L[o + 10] > mw) mw = L[o + 10]; } rowE[j] = me > 0.15 ? 1 : 0; rowW[j] = mw > 0.24 ? 1 : 0; }
     const lerpRow = (base: number, row: number, q0: number, q1: number) => {
-      for (let X = 0; X < S; X++) {
-        const o0 = (row + i0[X]) * NC, tx = t0[X];
-        for (let q = q0; q < q1; q++) { const v0 = L[o0 + q]; HR[base + q * S + X] = v0 + (L[o0 + NC + q] - v0) * tx; }
+      // one channel at a time, so each output row is written straight through
+      for (let q = q0; q < q1; q++) {
+        const hb = base + q * S, rq = row * NC + q;
+        for (let X = 0; X < S; X++) { const o0 = rq + i0[X] * NC, v0 = L[o0]; HR[hb + X] = v0 + (L[o0 + NC] - v0) * t0[X]; }
       }
     };
     const widen = (sl: number, j: number) => {
