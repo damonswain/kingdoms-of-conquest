@@ -1,7 +1,8 @@
 // Canvas renderer. Reads the game state and never changes it.
 //
 //  * Terrain is painted per chunk by a small software shader (blended grass / dirt / sand /
-//    rock / water with noise-warped borders) and cached; two levels of detail are kept.
+//    rock / water with noise-warped borders) and cached; two levels of detail are kept. Every
+//    pixel depends on world position only, so chunks meet without seams (see genBase).
 //  * Up close, trees are drawn every frame, sorted in with units and buildings, and lean
 //    with the wind. Zoomed out they are baked into the far terrain chunks.
 //  * Units come from sprite atlases; only what is on screen is drawn.
@@ -21,6 +22,8 @@ const CHN = W / CH;
 const BP = 16; // pixels per tile of the shaded terrain base
 const BR = CH * BP;
 const SS = 2; // sprite supersampling (see sprites.ts)
+const NC = 12; // channels of the terrain material pass (see genBase)
+const GA = 4; // tiles of apron around a chunk in the terrain material grid
 
 export interface Camera { x: number; y: number; zoom: number }
 export interface GfxSettings { shadows: boolean; envAnim: boolean; particles: boolean; terrainDetail: number; unitAnim: number; fogSmooth: boolean; vetFx: boolean }
@@ -58,6 +61,20 @@ function nz(x: number, y: number): number {
   return a + (b - a) * tx + (c - a) * ty + (a - b - c + d) * tx * ty;
 }
 const sstep = (a: number, b: number, v: number) => { const t = v <= a ? 0 : v >= b ? 1 : (v - a) / (b - a); return t * t * (3 - 2 * t); };
+/** Integer hash of a pixel position, 0..1. */
+function ihash(x: number, y: number): number {
+  let h = (Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+// Fine grain for the terrain detail pass, 1024 px square (32 tiles near, 64 far) so it does not
+// repeat chunk by chunk: GRAIN is per-pixel speckle, BLADE runs in short vertical strokes like grass.
+const GS = 1024;
+const GRAIN = new Uint8Array(GS * GS), BLADE = new Uint8Array(GS * GS);
+for (let y = 0; y < GS; y++) for (let x = 0; x < GS; x++) {
+  GRAIN[y * GS + x] = (ihash(x, y) * 256) | 0;
+  BLADE[y * GS + x] = (ihash(x, ((y + ((ihash(x, 977) * 3) | 0)) / 3) | 0) * 256) | 0;
+}
 
 /** How a tree on a given tile looks: species, size and a small offset so forests are not a grid. */
 function treeLook(wx: number, wy: number) {
@@ -75,8 +92,19 @@ export class Renderer {
   private farDirty = new Set<number>();
   private bsig = new Int32Array(CHN * CHN);
   private bsigAt = -1;
-  private scratch: HTMLCanvasElement;
   private baseImg: ImageData;
+  private baseFar: ImageData;
+  private gf = Array.from({ length: 10 }, () => new Float32Array((CH + 2 * GA) * (CH + 2 * GA)));
+  private tapI = new Int32Array(CH * TILE);
+  private tapT = new Float32Array(CH * TILE);
+  private hrow = new Float32Array(2 * NC * CH * TILE);
+  private rowE = new Uint8Array(BR + 2);
+  private rowW = new Uint8Array(BR + 2);
+  /** Ground worn bare by buildings, their yards and the paths between them, 0..1 per tile. */
+  private worn = new Float32Array(N);
+  private wornKey = -1;
+  /** A chunk whose material pass is done and waits in lowRes for its detail pass. */
+  private pending: { key: number; far: boolean; sig: number; stage: number } | null = null;
   private fog: HTMLCanvasElement;
   private fogCtx: CanvasRenderingContext2D;
   private fogVer = -1;
@@ -99,8 +127,9 @@ export class Renderer {
     this.ctx = canvas.getContext('2d', { alpha: false })!;
     this.fog = document.createElement('canvas'); this.fog.width = W; this.fog.height = H;
     this.fogCtx = this.fog.getContext('2d')!;
-    this.scratch = document.createElement('canvas'); this.scratch.width = this.scratch.height = BR;
-    this.baseImg = this.scratch.getContext('2d')!.createImageData(BR, BR);
+    const sc = document.createElement('canvas').getContext('2d')!;
+    this.baseImg = sc.createImageData(CH * TILE, CH * TILE);
+    this.baseFar = sc.createImageData(BR, BR);
     this.mini = mini;
     this.miniBase = document.createElement('canvas'); this.miniBase.width = W; this.miniBase.height = H;
   }
@@ -112,7 +141,7 @@ export class Renderer {
     this.gfx = { shadows: u.shadows, envAnim: u.envAnim, particles: u.particles, terrainDetail: u.terrainDetail, unitAnim: u.unitAnim, fogSmooth: u.fogSmooth, vetFx: u.vetFx };
   }
   setView(vw: number, vh: number, dpr: number) { this.vw = vw; this.vh = vh; this.dpr = dpr; }
-  reset() { this.near.clear(); this.far.clear(); this.farDirty.clear(); this.bsig.fill(0); this.bsigAt = -1; this.fogVer = -1; this.fx = []; this.parts = []; this.alerts = []; this.miniBaseAt = -1e9; this.fresh = true; }
+  reset() { this.near.clear(); this.far.clear(); this.farDirty.clear(); this.bsig.fill(0); this.bsigAt = -1; this.wornKey = -1; this.worn.fill(0); this.pending = null; this.fogVer = -1; this.fx = []; this.parts = []; this.alerts = []; this.miniBaseAt = -1e9; this.fresh = true; }
 
   addEvent(e: GEvent, now: number, g?: Game) {
     if (e.t === 'fx') {
@@ -135,99 +164,196 @@ export class Renderer {
   }
 
   // ------------------------------------------------------------------ terrain: shaded base
-  /** Paint one chunk's ground into the scratch canvas (16 px per tile). */
-  private genBase(g: Game, cx: number, cy: number) {
-    const { terrain, shade: sh, forest } = g.map;
+  //
+  // Two passes. The material pass runs at BP (16) pixels per tile, with a one-pixel apron,
+  // and works out for every pixel the colour of the ground (grass, sand, rock), of bare earth,
+  // and of water, plus how much earth and how much water there is. The detail pass then
+  // upsamples that in software, exactly, at the chunk's own resolution and decides there,
+  // pixel by pixel, where earth gives way to grass and land to water, using fine grain so the
+  // edges are crisp and ragged; it also adds grass blades, pebbles, wet banks and foam.
+  //
+  // Every value is a function of world position only, so neighbouring chunks meet without a
+  // seam. (They used to be upscaled by the browser with imageSmoothingQuality 'high', which
+  // clamps at the canvas edge and resamples differently from one canvas to the next.)
+  private lowRes = new Float32Array((BR + 2) * (BR + 2) * NC);
+  /** Paint one chunk's ground into baseImg (CH*TILE px square) or baseFar (BR px square). */
+  private genBase(g: Game, cx: number, cy: number, far: boolean): ImageData { this.material(g, cx, cy); return this.compose(cx, cy, far); }
+  /** The material pass for one chunk, into lowRes. */
+  private material(g: Game, cx: number, cy: number) {
+    const { terrain, shade: sh, forest } = g.map, worn = this.worn;
     const x0 = cx * CH, y0 = cy * CH;
-    const G = CH + 4;
-    const fw = new Float32Array(G * G), fs = new Float32Array(G * G), fm = new Float32Array(G * G), fd = new Float32Array(G * G), fa = new Float32Array(G * G), ff = new Float32Array(G * G), fn = new Float32Array(G * G), fh = new Float32Array(G * G);
+    const G = CH + 2 * GA;
+    const fw = this.gf[0], fs = this.gf[1], fm = this.gf[2], fd = this.gf[3], fa = this.gf[4], ff = this.gf[5], fh = this.gf[6], fn = this.gf[7], fwb = this.gf[8], fdb = this.gf[9];
     for (let gy = 0; gy < G; gy++) for (let gx = 0; gx < G; gx++) {
-      const wx = Math.max(0, Math.min(W - 1, x0 - 2 + gx)), wy = Math.max(0, Math.min(H - 1, y0 - 2 + gy));
+      const wx = Math.max(0, Math.min(W - 1, x0 - GA + gx)), wy = Math.max(0, Math.min(H - 1, y0 - GA + gy));
       const i = wy * W + wx, k = gy * G + gx, t = terrain[i];
       fw[k] = t === T_WATER || t === T_BRIDGE ? 1 : 0; fs[k] = t === T_SHALLOW ? 1 : 0; fm[k] = t === T_MOUNTAIN ? 1 : 0;
       fd[k] = t === T_DIRT ? 1 : 0; fa[k] = t === T_SAND ? 1 : 0; ff[k] = forest[i] ? 1 : 0; fh[k] = sh[i] / 255;
-      // ground worn bare by buildings and trodden for a tile or two around them (fields and walls leave the grass alone)
-      let worn = 0;
-      for (let dy = -2; dy <= 2 && worn < 1; dy++) for (let dx = -2; dx <= 2; dx++) {
-        const qx = wx + dx, qy = wy + dy;
-        if (qx < 0 || qy < 0 || qx >= W || qy >= H) continue;
-        const id = g.tileB[qy * W + qx];
-        if (!id) continue;
-        const b = g.buildings.get(id);
-        if (!b || BUILDINGS[b.type].wall || BUILDINGS[b.type].walkable) continue;
-        const d = Math.max(Math.abs(dx), Math.abs(dy)), v = d === 0 ? 1 : d === 1 ? 0.62 : 0.3;
-        if (v > worn) worn = v;
-      }
-      fn[k] = worn;
+      fn[k] = t === T_GRASS || t === T_DIRT || t === T_SAND ? worn[i] : 0;
     }
-    const d = this.baseImg.data;
-    for (let py = 0; py < BR; py++) {
+    // broad fields: how far into the water (5x5) and how far into a road (3x3)
+    for (let gy = 0; gy < G; gy++) for (let gx = 0; gx < G; gx++) {
+      const k = gy * G + gx;
+      if (gx < 2 || gy < 2 || gx >= G - 2 || gy >= G - 2) { fwb[k] = fw[k] + fs[k]; fdb[k] = fd[k]; continue; }
+      let s = 0, d = 0;
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) { const j = k + dy * G + dx; s += fw[j] + fs[j] * 0.7; if (dx >= -1 && dx <= 1 && dy >= -1 && dy <= 1) d += fd[j]; }
+      fwb[k] = s / 25; fdb[k] = d / 9;
+    }
+    const L = this.lowRes, LW = BR + 2;
+    for (let py = -1; py <= BR; py++) {
       const v = y0 + (py + 0.5) / BP, gyp = y0 * BP + py;
-      for (let px = 0; px < BR; px++) {
+      for (let px = -1; px <= BR; px++) {
         const u = x0 + (px + 0.5) / BP, gxp = x0 * BP + px;
         const n1 = nz(gxp * 0.093, gyp * 0.093), n1b = nz(gxp * 0.093 + 71.3, gyp * 0.093 + 13.7);
-        const n2 = nz(gxp * 0.027 + 40, gyp * 0.027 + 17), n3 = nz(gxp * 0.61 + 7, gyp * 0.61 + 3), n4 = nz(gxp * 0.011 + 5, gyp * 0.011 + 9);
+        const n2 = nz(gxp * 0.027 + 40, gyp * 0.027 + 17), n4 = nz(gxp * 0.011 + 5, gyp * 0.011 + 9);
         // warp the lookup so borders wander instead of following the tile grid
-        const fx = u + (n1 - 0.5) * 0.7 + (n2 - 0.5) * 0.3 - 0.5 - (x0 - 2), fy = v + (n1b - 0.5) * 0.7 + (n4 - 0.5) * 0.3 - 0.5 - (y0 - 2);
+        const fx = u + (n1 - 0.5) * 0.7 + (n2 - 0.5) * 0.3 - 0.5 - (x0 - GA), fy = v + (n1b - 0.5) * 0.7 + (n4 - 0.5) * 0.3 - 0.5 - (y0 - GA);
         let ix = Math.floor(fx), iy = Math.floor(fy);
         if (ix < 0) ix = 0; else if (ix > G - 2) ix = G - 2;
         if (iy < 0) iy = 0; else if (iy > G - 2) iy = G - 2;
         const ax = Math.max(0, Math.min(1, fx - ix)), ay = Math.max(0, Math.min(1, fy - iy));
         const k = iy * G + ix, w00 = (1 - ax) * (1 - ay), w10 = ax * (1 - ay), w01 = (1 - ax) * ay, w11 = ax * ay;
-        const wv = fw[k] * w00 + fw[k + 1] * w10 + fw[k + G] * w01 + fw[k + G + 1] * w11;
-        const sv = fs[k] * w00 + fs[k + 1] * w10 + fs[k + G] * w01 + fs[k + G + 1] * w11;
-        const mv = fm[k] * w00 + fm[k + 1] * w10 + fm[k + G] * w01 + fm[k + G + 1] * w11;
-        const water = wv + sv;
-        const gr = (n3 - 0.5) * 14;
-        let r: number, gg: number, b: number;
-        if (water > 0.5) {
-          const depth = sstep(0.5, 0.95, water), shr = sv / (water + 1e-6);
-          r = 62 + (40 - 62) * depth; gg = 124 + (96 - 124) * depth; b = 176 + (156 - 176) * depth;
-          const ks = shr * 0.85;
-          r += (112 - r) * ks; gg += (172 - gg) * ks; b += (188 - b) * ks;
-          const wave = (n2 - 0.5) * 14 + Math.sin(v * 9 + n1 * 6) * 3;
-          r += wave * 0.6; gg += wave; b += wave;
-          const foam = (1 - sstep(0.5, 0.6, water)) * 0.55;
-          r += (196 - r) * foam; gg += (222 - gg) * foam; b += (226 - b) * foam;
-        } else if (mv > 0.5) {
-          const strata = Math.sin(v * 5.5 + n1 * 4) * 6 + (n2 - 0.5) * 24 + gr;
+        const wv = (fw[k] * w00 + fw[k + 1] * w10 + fw[k + G] * w01 + fw[k + G + 1] * w11), sv = (fs[k] * w00 + fs[k + 1] * w10 + fs[k + G] * w01 + fs[k + G + 1] * w11), mv = (fm[k] * w00 + fm[k + 1] * w10 + fm[k + G] * w01 + fm[k + G + 1] * w11), water = wv + sv;
+        const o = ((py + 1) * LW + px + 1) * NC;
+        // ---- ground: meadow grass with soft, broad variation
+        const m2 = n2 - 0.5;
+        let r = 84 + m2 * 15 + (n1 - 0.5) * 7, gg = 121 + m2 * 17 + (n1 - 0.5) * 9, b = 58 + m2 * 7;
+        if (n4 > 0.58) { const q = Math.min(1, (n4 - 0.58) * 3); r += 12 * q; gg += 6 * q; b -= 2 * q; } else if (n4 < 0.4) { const q = Math.min(1, (0.4 - n4) * 2.6); r -= 9 * q; gg -= 3 * q; b -= 3 * q; }
+        const hv = (fh[k] * w00 + fh[k + 1] * w10 + fh[k + G] * w01 + fh[k + G + 1] * w11), s = (hv - 0.5) * 18; r += s; gg += s; b += s * 0.6;
+        const fv = (ff[k] * w00 + ff[k + 1] * w10 + ff[k + G] * w01 + ff[k + G + 1] * w11);
+        if (fv > 0.05) { const q = Math.min(1, fv) * 0.6; r += (54 - r) * q; gg += (82 - gg) * q; b += (44 - b) * q; }
+        // sandy banks that come and go along the shore instead of a ribbon of constant width
+        // (the sand itself is laid in the detail pass so its edge can be crisp: here only how much)
+        const av = (fa[k] * w00 + fa[k + 1] * w10 + fa[k + G] * w01 + fa[k + G + 1] * w11), near = (fwb[k] * w00 + fwb[k + 1] * w10 + fwb[k + G] * w01 + fwb[k + G + 1] * w11);
+        const sb = av * 0.8 + Math.min(1, near * 3) * 0.3 * (1 - water);
+        const sc = sb + ((n4 - 0.5) * 0.9 + (n1b - 0.5) * 0.3 + (n2 - 0.5) * 0.25) * Math.min(1, sb * 2.5);
+        const ks = sstep(0.42, 0.62, sc);
+        const km = sstep(0.22, 0.5, mv);
+        if (km > 0) { r += (116 - r) * km; gg += (110 - gg) * km; b += (96 - b) * km; }
+        let dd: number;
+        if (mv > 0.5) {
+          const strata = Math.sin(v * 5.5 + n1 * 4) * 6 + m2 * 24;
           const edge = Math.min(1, 0.82 + (mv - 0.5) * 2);
           r = (112 + strata) * edge; gg = (104 + strata) * edge; b = (92 + strata * 0.9) * edge;
+          dd = 0;
         } else {
-          const dv = fd[k] * w00 + fd[k + 1] * w10 + fd[k + G] * w01 + fd[k + G + 1] * w11;
-          const av = fa[k] * w00 + fa[k + 1] * w10 + fa[k + G] * w01 + fa[k + G + 1] * w11;
-          const fv = ff[k] * w00 + ff[k + 1] * w10 + ff[k + G] * w01 + ff[k + G + 1] * w11;
-          const nv = fn[k] * w00 + fn[k + 1] * w10 + fn[k + G] * w01 + fn[k + G + 1] * w11;
-          const hv = fh[k] * w00 + fh[k + 1] * w10 + fh[k + G] * w01 + fh[k + G + 1] * w11;
-          // grass: broad lighter and darker patches, dry meadow and lush regions, blades and speckle
-          r = 92 + (n2 - 0.5) * 32; gg = 133 + (n2 - 0.5) * 32; b = 57 + (n2 - 0.5) * 16;
-          if (n4 > 0.56) { const q = Math.min(1, (n4 - 0.56) * 3); r += 36 * q; gg += 12 * q; b -= 3 * q; } else if (n4 < 0.4) { const q = Math.min(1, (0.4 - n4) * 2.6); r -= 20 * q; gg -= 8 * q; b -= 5 * q; }
-          const s = (hv - 0.5) * 20; r += s; gg += s; b += s * 0.6;
-          if (fv > 0.05) { const q = Math.min(1, fv) * 0.62; r += (58 - r) * q; gg += (86 - gg) * q; b += (44 - b) * q; }
-          const blades = (nz(gxp * 0.33 + 90, gyp * 1.25 + 33) - 0.5) * 12;
-          r += gr + blades * 0.7; gg += gr + blades; b += (gr + blades) * 0.6;
-          // patches of bare earth break up the meadow
-          const bare = sstep(0.6, 0.76, nz(gxp * 0.041 + 200, gyp * 0.041 + 77) * 0.72 + n1 * 0.28) * (1 - Math.min(1, fv * 2));
-          // dirt roads and worn ground, with a trampled fringe
-          const dd = dv + nv * 0.62 + bare * 0.3 + (n1 - 0.5) * 0.32;
-          const kd = sstep(0.32, 0.6, dd);
-          if (kd > 0) {
-            const m2 = (n2 - 0.5), peb = n3 > 0.78 ? 14 : n3 < 0.2 ? -12 : 0;
-            r += (152 + m2 * 30 + gr + peb - r) * kd; gg += (122 + m2 * 26 + gr + peb - gg) * kd; b += (80 + m2 * 16 + gr * 0.6 + peb * 0.8 - b) * kd;
-          }
-          const fringe = sstep(0.18, 0.32, dd) * (1 - kd); r += 14 * fringe; gg -= 5 * fringe; b -= 6 * fringe;
-          const ks = sstep(0.36, 0.6, av + (n1b - 0.5) * 0.25);
-          if (ks > 0) { r += (204 + gr - r) * ks; gg += (188 + gr - gg) * ks; b += (138 + gr * 0.6 - b) * ks; }
-          const km = sstep(0.22, 0.5, mv);
-          if (km > 0) { r += (118 - r) * km; gg += (110 - gg) * km; b += (96 - b) * km; }
-          const kw = sstep(0.2, 0.5, water);
-          r *= 1 - 0.18 * kw; gg *= 1 - 0.12 * kw; b *= 1 - 0.05 * kw;
+          // earth: roads, yards and paths, worn ground; a faint patch of bare soil here and there
+          const dv = (fd[k] * w00 + fd[k + 1] * w10 + fd[k + G] * w01 + fd[k + G + 1] * w11), nv = (fn[k] * w00 + fn[k + 1] * w10 + fn[k + G] * w01 + fn[k + G + 1] * w11);
+          const bare = sstep(0.66, 0.8, nz(gxp * 0.041 + 200, gyp * 0.041 + 77) * 0.72 + n1 * 0.28) * (1 - Math.min(1, fv * 2)) * (1 - ks);
+          // the 3x3 road field is smoother than the tile mask, so road edges do not show the tile staircase
+          dd = dv * 0.4 + Math.min(1, (fdb[k] * w00 + fdb[k + 1] * w10 + fdb[k + G] * w01 + fdb[k + G + 1] * w11) * 1.6) * 0.6 + nv * 0.82 + bare * 0.22 + (n1 - 0.5) * 0.2;
         }
-        const o = (py * BR + px) * 4;
-        d[o] = r; d[o + 1] = gg; d[o + 2] = b; d[o + 3] = 255;
+        L[o] = r; L[o + 1] = gg; L[o + 2] = b;
+        // ---- bare earth colour: packed, greyish brown, lighter and smoother down the middle where trodden hardest
+        // (only where there may be earth; elsewhere the ground colour stands in, so blending stays sane)
+        if (dd < 0.08) { L[o + 3] = r; L[o + 4] = gg; L[o + 5] = b; } else {
+          const dbv = (fdb[k] * w00 + fdb[k + 1] * w10 + fdb[k + G] * w01 + fdb[k + G + 1] * w11), nv = (fn[k] * w00 + fn[k + 1] * w10 + fn[k + G] * w01 + fn[k + G + 1] * w11);
+          let er = 128 + m2 * 14 + (n4 - 0.5) * 10, eg = 108 + m2 * 12 + (n4 - 0.5) * 7, eb = 80 + m2 * 8;
+          const pack = sstep(0.7, 1, dbv + nv * 0.35); er += 10 * pack; eg += 9 * pack; eb += 7 * pack;
+          L[o + 3] = er; L[o + 4] = eg; L[o + 5] = eb;
+        }
+        L[o + 6] = dd;
+        // ---- water: sandy bed seen through the shallows, deep blue in the middle, a slow swell
+        if (water < 0.1) { L[o + 7] = r; L[o + 8] = gg; L[o + 9] = b; } else {
+          const deep = (fwb[k] * w00 + fwb[k + 1] * w10 + fwb[k + G] * w01 + fwb[k + G + 1] * w11), shf = sv / (water + 1e-6);
+          let wr = 76 + (50 - 76) * sstep(0.4, 0.75, deep), wg = 136 + (108 - 136) * sstep(0.4, 0.75, deep), wb = 146 + (146 - 146) * sstep(0.4, 0.75, deep);
+          const dq = sstep(0.72, 1, deep); wr += (30 - wr) * dq; wg += (74 - wg) * dq; wb += (116 - wb) * dq;
+          const bed = (1 - sstep(0.36, 0.78, deep)) * 0.62 + shf * 0.4, bn = (n1 - 0.5) * 34 + (n1b - 0.5) * 16;
+          wr += (132 + bn - wr) * bed; wg += (142 + bn - wg) * bed; wb += (112 + bn * 0.6 - wb) * bed;
+          const wave = m2 * 10 + Math.sin(v * 7 + u * 1.3 + n1 * 5) * 2.4;
+          wr += wave * 0.5; wg += wave * 0.8; wb += wave;
+          L[o + 7] = wr; L[o + 8] = wg; L[o + 9] = wb;
+        }
+        L[o + 10] = water; L[o + 11] = mv > 0.5 ? 0 : sc;
       }
     }
-    this.scratch.getContext('2d')!.putImageData(this.baseImg, 0, 0);
+  }
+
+  /** The detail pass: upsample the material pass exactly and decide edges and texture per pixel. */
+  private compose(cx: number, cy: number, far: boolean, yFrom = 0, yTo = 1e9): ImageData {
+    const img = far ? this.baseFar : this.baseImg, d = img.data;
+    const S = img.width, f = S / BR, L = this.lowRes, LW = BR + 2;
+    // where each output column / row samples the material pass (apron offset +1)
+    const i0 = this.tapI, t0 = this.tapT;
+    for (let X = 0; X < S; X++) { const sa = (X + 0.5) / f - 0.5 + 1; i0[X] = Math.floor(sa); t0[X] = sa - i0[X]; }
+    const gX0 = cx * CH * TILE * (f / 2), gY0 = cy * CH * TILE * (f / 2);
+    const amp = far ? 0.55 : 1;
+    // separable upsampling: low-res rows are widened once into two row buffers, then each
+    // output pixel blends the two, and only for the channels it actually needs
+    const HR = this.hrow, slot = [-1, -1];
+    // which low-res rows can show earth or water at all (rows without them skip those channels)
+    const rowE = this.rowE, rowW = this.rowW;
+    for (let j = 0; j < LW; j++) { let me = 0, mw = 0; for (let i = 0, o = j * LW * NC; i < LW; i++, o += NC) { if (L[o + 6] > me) me = L[o + 6]; if (L[o + 10] > mw) mw = L[o + 10]; } rowE[j] = me > 0.15 ? 1 : 0; rowW[j] = mw > 0.24 ? 1 : 0; }
+    const lerpRow = (base: number, row: number, q0: number, q1: number) => {
+      for (let X = 0; X < S; X++) {
+        const o0 = (row + i0[X]) * NC, tx = t0[X];
+        for (let q = q0; q < q1; q++) { const v0 = L[o0 + q]; HR[base + q * S + X] = v0 + (L[o0 + NC + q] - v0) * tx; }
+      }
+    };
+    const widen = (sl: number, j: number) => {
+      const base = sl * NC * S, row = j * LW;
+      lerpRow(base, row, 0, 3); lerpRow(base, row, 6, 7); lerpRow(base, row, 10, 12);
+      if (rowE[j] || rowE[Math.min(LW - 1, j + 1)] || rowE[Math.max(0, j - 1)]) lerpRow(base, row, 3, 6);
+      if (rowW[j] || rowW[Math.min(LW - 1, j + 1)] || rowW[Math.max(0, j - 1)]) lerpRow(base, row, 7, 10);
+      slot[sl] = j;
+    };
+    const s1 = S, s2 = 2 * S, s3 = 3 * S, s4 = 4 * S, s5 = 5 * S, s6 = 6 * S, s7 = 7 * S, s8 = 8 * S, s9 = 9 * S, s10 = 10 * S, s11 = 11 * S;
+    const px32 = new Uint32Array(d.buffer, d.byteOffset, S * S);
+    for (let Y = Math.max(0, yFrom), Y1 = Math.min(S, yTo); Y < Y1; Y++) {
+      const iy = i0[Y], ty = t0[Y], uy = 1 - ty, grow = ((gY0 + Y) & (GS - 1)) * GS;
+      // slot of the row above (iy) and below (iy + 1)
+      let sa = slot[0] === iy ? 0 : slot[1] === iy ? 1 : -1;
+      if (sa < 0) { sa = slot[0] === iy + 1 ? 1 : 0; widen(sa, iy); }
+      const sb = 1 - sa;
+      if (slot[sb] !== iy + 1) widen(sb, iy + 1);
+      const pa = sa * NC * S, pb = sb * NC * S;
+      for (let X = 0; X < S; X++) {
+        const A0 = pa + X, B0 = pb + X, gi = grow | ((gX0 + X) & (GS - 1));
+        const nn = GRAIN[gi] * (1 / 256), blade = BLADE[gi] * (1 / 256);
+        const dd = (HR[A0 + s6] * uy + HR[B0 + s6] * ty), wf = (HR[A0 + s10] * uy + HR[B0 + s10] * ty);
+        // earth against grass: a ragged, crisp edge, a yellowed trodden fringe, grass blades and pebbles
+        const kd = dd > 0.24 ? sstep(0.36, 0.56, dd + ((nn - 0.5) * 0.14 + (blade - 0.5) * 0.1) * amp) : 0;
+        let r = (HR[A0] * uy + HR[B0] * ty), gg = (HR[A0 + s1] * uy + HR[B0 + s1] * ty), bb = (HR[A0 + s2] * uy + HR[B0 + s2] * ty);
+        const sc = (HR[A0 + s11] * uy + HR[B0 + s11] * ty);
+        let ks = 0;
+        if (sc > 0.3) {
+          // sand with a crisp, wind-ragged edge, fine grain and the odd shell or pebble
+          ks = sstep(0.44, 0.56, sc + ((nn - 0.5) * 0.1 + (blade - 0.5) * 0.05) * amp);
+          const sg = (nn > 0.985 ? 30 : nn < 0.012 ? -24 : (nn - 0.5) * 10) * amp + (r - 84) * 0.25;
+          r += (192 + sg - r) * ks; gg += (176 + sg - gg) * ks; bb += (132 + sg * 0.8 - bb) * ks;
+        }
+        const fr = dd > 0.16 ? sstep(0.16, 0.36, dd) * (1 - kd) : 0;
+        r += 10 * fr; gg += 2 * fr; bb -= 5 * fr;
+        const gb = (blade - 0.5) * 16 * amp * (1 - kd) * (1 - ks);
+        r += gb * 0.8; gg += gb; bb += gb * 0.5;
+        if (kd > 0) {
+          let er = (HR[A0 + s3] * uy + HR[B0 + s3] * ty), eg = (HR[A0 + s4] * uy + HR[B0 + s4] * ty), eb = (HR[A0 + s5] * uy + HR[B0 + s5] * ty);
+          const peb = nn > 0.972 ? 26 : nn < 0.03 ? -20 : (nn - 0.5) * 9;
+          er += peb * amp; eg += peb * amp; eb += peb * 0.85 * amp;
+          r += (er - r) * kd; gg += (eg - gg) * kd; bb += (eb - bb) * kd;
+        }
+        // land against water: damp bank, crisp shoreline, broken foam just inside it
+        if (wf > 0.28) {
+          const wet = sstep(0.2, 0.47, wf) * 0.4;
+          r *= 1 - wet; gg *= 1 - wet * 0.82; bb *= 1 - wet * 0.55;
+          const aw = sstep(0.475, 0.505, wf + (nn - 0.5) * 0.025 * amp);
+          if (aw > 0) {
+            let wr = (HR[A0 + s7] * uy + HR[B0 + s7] * ty), wg = (HR[A0 + s8] * uy + HR[B0 + s8] * ty), wb = (HR[A0 + s9] * uy + HR[B0 + s9] * ty);
+            const foam = (1 - sstep(0.5, 0.6, wf + (blade - 0.5) * 0.05)) * (nn > 0.3 ? 0.62 : 0.3);
+            wr += (214 - wr) * foam; wg += (228 - wg) * foam; wb += (224 - wb) * foam;
+            const sp = (nn - 0.5) * 4 * amp; wr += sp; wg += sp; wb += sp;
+            // in the shallows the bed shows: pale pebbles and the wavering light of ripples
+            const sh = 1 - sstep(0.5, 0.78, wf);
+            if (sh > 0) { const bedq = (nn > 0.93 ? 16 : nn < 0.05 ? -10 : 0) * sh * amp + (blade - 0.5) * 7 * sh * amp; wr += bedq; wg += bedq; wb += bedq * 0.8; }
+            r += (wr - r) * aw; gg += (wg - gg) * aw; bb += (wb - bb) * aw;
+          }
+        }
+        // pack as RGBA (little-endian), clamped
+        const ri = r < 0 ? 0 : r > 255 ? 255 : r | 0, gi2 = gg < 0 ? 0 : gg > 255 ? 255 : gg | 0, bi = bb < 0 ? 0 : bb > 255 ? 255 : bb | 0;
+        px32[Y * S + X] = 0xff000000 | (bi << 16) | (gi2 << 8) | ri;
+      }
+    }
+    return img;
   }
 
   /** Crisp details on top of the shaded base, in 32 px per tile coordinates. */
@@ -237,12 +363,14 @@ export class Renderer {
     const det = far ? 0 : this.gfx.terrainDetail;
     const T = (wx: number, wy: number) => (wx < 0 || wy < 0 || wx >= W || wy >= H ? T_GRASS : terrain[wy * W + wx]);
     const wet = (t: number) => t === T_WATER || t === T_SHALLOW;
-    for (let ty = -1; ty <= CH; ty++) for (let tx = -1; tx <= CH; tx++) {
+    // Details of the tiles just outside the chunk are drawn too (clipped by the canvas), so
+    // anything that overhangs its tile continues across the border; crags reach two tiles.
+    for (let ty = -2; ty <= CH + 1; ty++) for (let tx = -2; tx <= CH + 1; tx++) {
       const wx = x0 + tx, wy = y0 + ty;
       if (wx < 0 || wy < 0 || wx >= W || wy >= H) continue;
       const t = terrain[wy * W + wx], px = tx * TILE, py = ty * TILE;
+      if (t !== T_MOUNTAIN && (tx < -1 || ty < -1 || tx > CH || ty > CH)) continue;
       const h1 = hash2(wx, wy, 31), h2 = hash2(wx, wy, 32), h3 = hash2(wx, wy, 33);
-      const inside = tx >= 0 && ty >= 0 && tx < CH && ty < CH;
       if (t === T_MOUNTAIN) {
         // crags: big ones deep in the range, boulders along its edge, all lit from the upper left
         const deep = (T(wx - 1, wy) === T_MOUNTAIN ? 1 : 0) + (T(wx + 1, wy) === T_MOUNTAIN ? 1 : 0) + (T(wx, wy - 1) === T_MOUNTAIN ? 1 : 0) + (T(wx, wy + 1) === T_MOUNTAIN ? 1 : 0);
@@ -254,7 +382,6 @@ export class Renderer {
         }
         continue;
       }
-      if (!inside) continue;
       if (t === T_BRIDGE) {
         // timber deck with planks across the direction of travel, and rails over the water
         const end = (dx: number, dy: number) => { let ex = wx, ey = wy; for (let q = 0; q < 12 && T(ex, ey) === T_BRIDGE; q++) { ex += dx; ey += dy; } return T(ex, ey); };
@@ -299,8 +426,25 @@ export class Renderer {
         // the odd stone
         if (h2 < 0.035) { const rx = px + 8 + h3 * 16, ry = py + 10 + h1 * 14, rs = 2.4 + h3 * 2.6; x.fillStyle = 'rgba(0,0,0,0.22)'; x.beginPath(); x.ellipse(rx + 1.4, ry + 1.2, rs * 1.1, rs * 0.55, 0, 0, 6.3); x.fill(); x.fillStyle = '#8e8f8c'; x.beginPath(); x.moveTo(rx - rs, ry + rs * 0.5); x.lineTo(rx - rs * 0.6, ry - rs * 0.6); x.lineTo(rx + rs * 0.3, ry - rs * 0.8); x.lineTo(rx + rs, ry + rs * 0.5); x.closePath(); x.fill(); x.fillStyle = 'rgba(255,255,255,0.28)'; x.beginPath(); x.moveTo(rx - rs * 0.6, ry - rs * 0.6); x.lineTo(rx + rs * 0.3, ry - rs * 0.8); x.lineTo(rx - rs * 0.1, ry); x.closePath(); x.fill(); }
       } else if (t === T_DIRT) {
-        for (let k2 = 0; k2 < (det === 2 ? 2 : 1); k2++) { x.fillStyle = hash2(wx, wy, 90 + k2) > 0.5 ? 'rgba(90,70,40,0.4)' : 'rgba(200,180,140,0.35)'; x.beginPath(); x.ellipse(px + 3 + hash2(wx, wy, 94 + k2) * 26, py + 3 + hash2(wx, wy, 98 + k2) * 26, 1.6, 1, h1 * 3, 0, 6.3); x.fill(); }
-        if (det === 2 && h3 < 0.12) { x.strokeStyle = 'rgba(90,70,40,0.22)'; x.lineWidth = 1.2; x.beginPath(); x.moveTo(px + h1 * 8, py + 8 + h2 * 16); x.quadraticCurveTo(px + 16, py + 6 + h3 * 20, px + 32 - h2 * 8, py + 8 + h1 * 16); x.stroke(); }
+        // the odd stone pressed into the track, and grass creeping in from the verge
+        for (let k2 = 0; k2 < (det === 2 ? 2 : 1); k2++) {
+          if (hash2(wx, wy, 90 + k2) > 0.55) continue;
+          const sx2 = px + 4 + hash2(wx, wy, 94 + k2) * 24, sy2 = py + 4 + hash2(wx, wy, 98 + k2) * 24, rs = 1.1 + hash2(wx, wy, 92 + k2) * 1.3;
+          x.fillStyle = 'rgba(40,30,18,0.3)'; x.beginPath(); x.ellipse(sx2 + 0.7, sy2 + 0.6, rs * 1.1, rs * 0.6, 0, 0, 6.3); x.fill();
+          x.fillStyle = h1 > 0.5 ? '#9a9286' : '#8c7a62'; x.beginPath(); x.ellipse(sx2, sy2, rs, rs * 0.7, h2 * 3, 0, 6.3); x.fill();
+          x.fillStyle = 'rgba(255,255,255,0.3)'; x.fillRect(sx2 - rs * 0.5, sy2 - rs * 0.45, rs * 0.6, rs * 0.3);
+        }
+        if (det === 2) {
+          const sides: [number, number][] = [];
+          if (T(wx - 1, wy) === T_GRASS) sides.push([0, 0.5]); if (T(wx + 1, wy) === T_GRASS) sides.push([1, 0.5]);
+          if (T(wx, wy - 1) === T_GRASS) sides.push([0.5, 0]); if (T(wx, wy + 1) === T_GRASS) sides.push([0.5, 1]);
+          for (const [sxf, syf] of sides) for (let k2 = 0; k2 < 2; k2++) {
+            const q1 = hash2(wx * 3 + k2, wy, 120 + sxf * 7 + syf * 3), q2 = hash2(wx, wy * 3 + k2, 124 + sxf * 7 + syf * 3);
+            const gx = px + (sxf === 0.5 ? 3 + q1 * 26 : sxf * 32 + (sxf ? -1 : 1) * (2 + q1 * 7)), gy = py + (syf === 0.5 ? 5 + q2 * 24 : syf * 32 + (syf ? -1 : 1) * (2 + q2 * 6)) + 2;
+            x.strokeStyle = q2 > 0.5 ? 'rgba(62,98,40,0.7)' : 'rgba(104,138,62,0.65)'; x.lineWidth = 0.9;
+            x.beginPath(); x.moveTo(gx - 1.4, gy); x.lineTo(gx - 2, gy - 2.6); x.moveTo(gx, gy); x.lineTo(gx + 0.2, gy - 3.4); x.moveTo(gx + 1.4, gy); x.lineTo(gx + 2.1, gy - 2.4); x.stroke();
+          }
+        }
       } else if (t === T_SAND) {
         if (near(T_WATER) && h1 < 0.4) {
           // reeds at the water's edge
@@ -339,14 +483,88 @@ export class Renderer {
   }
 
   private chunkSig(g: Game, now: number) {
-    // which buildings stand in each chunk: a change means the worn ground must be repainted
+    // the worn-ground map follows the buildings; a chunk is repainted when its part of the map changes
     if (now - this.bsigAt < 0.5) return;
     this.bsigAt = now;
-    this.bsig.fill(0);
-    for (const b of g.s.buildings) {
-      if (BUILDINGS[b.type].wall || BUILDINGS[b.type].walkable) continue;
-      const cx0 = Math.max(0, ((b.x - 2) / CH) | 0), cx1 = Math.min(CHN - 1, ((b.x + b.w + 1) / CH) | 0), cy0 = Math.max(0, ((b.y - 2) / CH) | 0), cy1 = Math.min(CHN - 1, ((b.y + b.h + 1) / CH) | 0);
-      for (let cy = cy0; cy <= cy1; cy++) for (let cx = cx0; cx <= cx1; cx++) this.bsig[cy * CHN + cx] = (this.bsig[cy * CHN + cx] + b.id * 31 + b.x * 7 + b.y) | 0;
+    let key = 7;
+    for (const b of g.s.buildings) { if (!BUILDINGS[b.type].wall) key = (Math.imul(key, 31) + b.id * 7919 + b.x * 131 + b.y * 17 + (b.progress >= 1 ? 3 : 0)) | 0; }
+    if (key === this.wornKey) return;
+    this.wornKey = key;
+    this.buildWorn(g);
+    const wm = this.worn;
+    for (let cy = 0; cy < CHN; cy++) for (let cx = 0; cx < CHN; cx++) {
+      let h = 0;
+      const ty0 = Math.max(0, cy * CH - GA), ty1 = Math.min(H - 1, cy * CH + CH + GA), tx0 = Math.max(0, cx * CH - GA), tx1 = Math.min(W - 1, cx * CH + CH + GA);
+      for (let ty = ty0; ty <= ty1; ty++) for (let tx = tx0; tx <= tx1; tx++) { const v = wm[ty * W + tx]; if (v) h = (Math.imul(h, 31) + ((v * 255) | 0) + ty * 3 + tx) | 0; }
+      this.bsig[cy * CHN + cx] = h;
+    }
+  }
+
+  /**
+   * Where people walk: packed yards in front of buildings, a trodden margin round the sides,
+   * a headland round the fields, and paths from each door to its nearest neighbour and to the
+   * owner's Town Center. One value per tile; the terrain shader gives it ragged edges.
+   */
+  private buildWorn(g: Game) {
+    const wm = this.worn, terrain = g.map.terrain;
+    wm.fill(0);
+    const land = (x: number, y: number) => { const t = terrain[y * W + x]; return t === T_GRASS || t === T_DIRT || t === T_SAND; };
+    const put = (x: number, y: number, v: number) => {
+      if (x < 0 || y < 0 || x >= W || y >= H || v <= 0) return;
+      const i = y * W + x;
+      if (wm[i] < v) wm[i] = v;
+    };
+    const blds = g.s.buildings.filter((b) => !BUILDINGS[b.type].wall);
+    for (const b of blds) {
+      if (BUILDINGS[b.type].walkable) {
+        for (let dy = -1; dy <= b.h; dy++) for (let dx = -1; dx <= b.w; dx++) {
+          const edge = dx < 0 || dy < 0 || dx >= b.w || dy >= b.h;
+          put(b.x + dx, b.y + dy, edge ? 0.14 + hash2(b.x + dx, b.y + dy, 5) * 0.16 : 0.42);
+        }
+        continue;
+      }
+      for (let dy = -2; dy <= b.h + 2; dy++) for (let dx = -2; dx <= b.w + 1; dx++) {
+        const ex = dx < 0 ? -dx : dx >= b.w ? dx - b.w + 1 : 0, ey = dy < 0 ? -dy : dy >= b.h ? dy - b.h + 1 : 0;
+        const j = (hash2(b.x + dx, b.y + dy, 6) - 0.5) * 0.2;
+        let v = 0;
+        if (!ex && !ey) v = 1;
+        else if (dy >= b.h) v = ex === 0 ? (ey === 1 ? 0.72 : ey === 2 ? 0.3 : 0) : ex === 1 ? (ey === 1 ? 0.4 : 0) : 0; // the yard in front
+        else if (dy < 0) v = ey === 1 && ex === 0 ? 0.24 : 0; // behind
+        else v = ex === 1 ? 0.36 : 0; // the sides
+        put(b.x + dx, b.y + dy, v + (v > 0 ? j : 0));
+      }
+    }
+    // paths
+    const doors = blds.filter((b) => !BUILDINGS[b.type].walkable).map((b) => ({ b, x: b.x + b.w / 2, y: b.y + b.h + 0.6 }));
+    const walk = (a: { x: number; y: number; b: { id: number } }, c: { x: number; y: number; b: { id: number } }) => {
+      const len = Math.hypot(c.x - a.x, c.y - a.y);
+      if (len < 1.5) return;
+      const bend = (hash2(a.b.id, c.b.id, 8) - 0.5) * 0.3 * len, nx = -(c.y - a.y) / len, ny = (c.x - a.x) / len;
+      const mx = (a.x + c.x) / 2 + nx * bend, my = (a.y + c.y) / 2 + ny * bend;
+      const steps = Math.ceil(len * 3);
+      for (let s = 0; s <= steps; s++) {
+        const t = s / steps, it = 1 - t;
+        const px = it * it * a.x + 2 * it * t * mx + t * t * c.x, py = it * it * a.y + 2 * it * t * my + t * t * c.y;
+        const tx = Math.floor(px), ty = Math.floor(py);
+        if (tx < 0 || ty < 0 || tx >= W || ty >= H || !land(tx, ty)) continue;
+        const on = g.tileB[ty * W + tx];
+        if (on && BUILDINGS[g.buildings.get(on)?.type ?? 'house']?.walkable) continue;
+        put(tx, ty, 0.6);
+        // the path is a little over a tile wide: lean onto the neighbour on the side the centre line favours
+        const fx = px - tx - 0.5, fy = py - ty - 0.5;
+        if (Math.abs(fx) > 0.25) put(tx + Math.sign(fx), ty, 0.3);
+        if (Math.abs(fy) > 0.25) put(tx, ty + Math.sign(fy), 0.3);
+      }
+    };
+    for (const a of doors) {
+      let best: typeof a | null = null, bd = 18;
+      for (const c of doors) { if (c === a) continue; const d = Math.hypot(c.x - a.x, c.y - a.y); if (d < bd) { bd = d; best = c; } }
+      if (best) walk(a, best);
+      if (a.b.type !== 'townCenter') {
+        let tc: typeof a | null = null, td = 30;
+        for (const c of doors) { if (c.b.type !== 'townCenter' || c.b.owner !== a.b.owner) continue; const d = Math.hypot(c.x - a.x, c.y - a.y); if (d < td) { td = d; tc = c; } }
+        if (tc && tc !== best) walk(a, tc);
+      }
     }
   }
 
@@ -356,7 +574,25 @@ export class Renderer {
     let e = cache.get(key);
     const stale = !!e && (e.sig !== this.bsig[key] || (far && this.farDirty.has(key)));
     if (e && !stale) { e.used = this.frame; return e.c; }
-    if (performance.now() > deadline) { if (e) e.used = this.frame; return e ? e.c : null; }
+    const fallback = () => { if (e) e.used = this.frame; return e ? e.c : null; };
+    if (performance.now() > deadline) return fallback();
+    // When time is short painting is spread over three frames, each costing about what one
+    // whole chunk used to: the material pass, the top half of the detail pass, then the bottom
+    // half with the decor. Only one chunk is in progress at a time (they share the buffers).
+    let p = this.pending;
+    if (!p || p.key !== key || p.far !== far) {
+      this.material(g, cx, cy);
+      p = this.pending = { key, far, sig: this.bsig[key], stage: 1 };
+      if (performance.now() > deadline) return fallback();
+    }
+    const half = (far ? BR : CH * TILE) / 2;
+    if (p.stage === 1) {
+      this.compose(cx, cy, far, 0, half);
+      p.stage = 2;
+      if (performance.now() > deadline) return fallback();
+    }
+    const sig = p.sig;
+    this.pending = null;
     if (!e) {
       let c: HTMLCanvasElement | null = null;
       if (cache.size >= cap) {
@@ -368,11 +604,9 @@ export class Renderer {
       e = { c, used: this.frame, sig: 0 };
       cache.set(key, e);
     }
-    this.genBase(g, cx, cy);
     const x = e.c.getContext('2d')!;
     x.setTransform(1, 0, 0, 1, 0, 0);
-    x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high';
-    x.drawImage(this.scratch, 0, 0, e.c.width, e.c.height);
+    x.putImageData(this.compose(cx, cy, far, half), 0, 0);
     if (far) x.scale(0.5, 0.5);
     this.decor(x, g, cx, cy, far);
     if (far) {
@@ -387,7 +621,7 @@ export class Renderer {
       }
       this.farDirty.delete(key);
     }
-    e.sig = this.bsig[key];
+    e.sig = sig;
     e.used = this.frame;
     return e.c;
   }
@@ -454,9 +688,11 @@ export class Renderer {
     const cy1 = (vy1 / CH) | 0, cx1 = (vx1 / CH) | 0;
     for (let cy = (vy0 / CH) | 0; cy <= cy1; cy++) for (let cx = (vx0 / CH) | 0; cx <= cx1; cx++) {
       const c = this.chunk(g, cx, cy, farLod, deadline) ?? (farLod ? this.near : this.far).get(cy * CHN + cx)?.c;
-      const dx = Math.floor(ox + cx * cs), dy = Math.floor(oy + cy * cs);
-      if (c) ctx.drawImage(c, dx, dy, Math.ceil(cs) + 1, Math.ceil(cs) + 1);
-      else { ctx.fillStyle = '#4f7a3c'; ctx.fillRect(dx, dy, Math.ceil(cs) + 1, Math.ceil(cs) + 1); }
+      // snap both edges to device pixels so neighbouring chunks share their border exactly
+      const dpr = this.dpr, dx = Math.round((ox + cx * cs) * dpr) / dpr, dy = Math.round((oy + cy * cs) * dpr) / dpr;
+      const dw = Math.round((ox + (cx + 1) * cs) * dpr) / dpr - dx, dh = Math.round((oy + (cy + 1) * cs) * dpr) / dpr - dy;
+      if (c) ctx.drawImage(c, dx, dy, dw, dh);
+      else { ctx.fillStyle = '#56763f'; ctx.fillRect(dx, dy, dw, dh); }
     }
     const s = g.s, vis = g.visible, exp = s.explored, terrain = g.map.terrain;
     const sx = (x: number) => ox + x * ts, sy = (y: number) => oy + y * ts;
@@ -699,8 +935,9 @@ export class Renderer {
     } else {
       const f = b.hp / buildingMaxHp(g, b);
       const dmg = cfg.wall ? (f < 0.4 ? 1 : 0) : f < 0.33 ? 2 : f < 0.66 ? 1 : 0;
-      ctx.drawImage(buildingSprite(b.type, civ, color, dmg, cfg.wall && !cfg.gate ? this.wallVariant(g, b) : ''), dx, dy, dw, dh);
-      if (b.type === 'farm' && b.food <= 0) { ctx.fillStyle = 'rgba(90,60,30,0.5)'; ctx.fillRect(dx + 2 * k, sy(b.y) + 2 * k, dw - 4 * k, b.h * ts - 4 * k); }
+      // farms: one of four fields chosen by position (fields side by side always differ), or stubble once worked out
+      const variant = cfg.wall && !cfg.gate ? this.wallVariant(g, b) : b.type === 'farm' ? 'f' + ((((b.x / 3) | 0) + 2 * ((b.y / 3) | 0)) % 4) + (b.food <= 0 ? 'e' : '') : '';
+      ctx.drawImage(buildingSprite(b.type, civ, color, dmg, variant), dx, dy, dw, dh);
       if (!small && !cfg.wall && !cfg.walkable) {
         const meta = buildingMeta(b.type, civ);
         // windmill sails
