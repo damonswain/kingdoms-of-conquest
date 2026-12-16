@@ -328,24 +328,31 @@ export class Renderer {
       if (rowW[j] || rowW[Math.min(LW - 1, j + 1)] || rowW[Math.max(0, j - 1)]) lerpRow(base, row, 7, 10);
       slot[sl] = j;
     };
-    const s1 = S, s2 = 2 * S, s3 = 3 * S, s4 = 4 * S, s5 = 5 * S, s6 = 6 * S, s7 = 7 * S, s8 = 8 * S, s9 = 9 * S, s10 = 10 * S, s11 = 11 * S;
+    // At one output pixel per material pixel (the far level) every tap falls exactly on a
+    // material pixel (weights 1 and 0), so the rows need no widening: read the material pass
+    // directly, pixel-major. The blend below then returns those values unchanged.
+    const one = f === 1, HB = one ? L : HR, cs = one ? 1 : S, xs = one ? NC : 1;
+    const s1 = cs, s2 = 2 * cs, s3 = 3 * cs, s4 = 4 * cs, s5 = 5 * cs, s6 = 6 * cs, s7 = 7 * cs, s8 = 8 * cs, s9 = 9 * cs, s10 = 10 * cs, s11 = 11 * cs;
     const px32 = new Uint32Array(d.buffer, d.byteOffset, S * S);
     for (let Y = Math.max(0, yFrom), Y1 = Math.min(S, yTo); Y < Y1; Y++) {
       const iy = i0[Y], ty = t0[Y], uy = 1 - ty, grow = ((gY0 + Y) & (GS - 1)) * GS;
-      // slot of the row above (iy) and below (iy + 1)
-      let sa = slot[0] === iy ? 0 : slot[1] === iy ? 1 : -1;
-      if (sa < 0) { sa = slot[0] === iy + 1 ? 1 : 0; widen(sa, iy); }
-      const sb = 1 - sa;
-      if (slot[sb] !== iy + 1) widen(sb, iy + 1);
-      const pa = sa * NC * S, pb = sb * NC * S;
+      let pa: number, pb: number;
+      if (one) { pa = pb = (iy * LW + 1) * NC; } else {
+        // slot of the row above (iy) and below (iy + 1)
+        let sa = slot[0] === iy ? 0 : slot[1] === iy ? 1 : -1;
+        if (sa < 0) { sa = slot[0] === iy + 1 ? 1 : 0; widen(sa, iy); }
+        const sb = 1 - sa;
+        if (slot[sb] !== iy + 1) widen(sb, iy + 1);
+        pa = sa * NC * S; pb = sb * NC * S;
+      }
       for (let X = 0; X < S; X++) {
-        const A0 = pa + X, B0 = pb + X, gi = grow | ((gX0 + X) & (GS - 1));
+        const A0 = pa + X * xs, B0 = pb + X * xs, gi = grow | ((gX0 + X) & (GS - 1));
         const nn = GRAIN[gi] * (1 / 256), blade = BLADE[gi] * (1 / 256);
-        const dd = (HR[A0 + s6] * uy + HR[B0 + s6] * ty), wf = (HR[A0 + s10] * uy + HR[B0 + s10] * ty);
+        const dd = (HB[A0 + s6] * uy + HB[B0 + s6] * ty), wf = (HB[A0 + s10] * uy + HB[B0 + s10] * ty);
         // earth against grass: a ragged, crisp edge, a yellowed trodden fringe, grass blades and pebbles
         const kd = dd > 0.24 ? sstep(0.36, 0.56, dd + ((nn - 0.5) * 0.14 + (blade - 0.5) * 0.1) * amp) : 0;
-        let r = (HR[A0] * uy + HR[B0] * ty), gg = (HR[A0 + s1] * uy + HR[B0 + s1] * ty), bb = (HR[A0 + s2] * uy + HR[B0 + s2] * ty);
-        const sc = (HR[A0 + s11] * uy + HR[B0 + s11] * ty);
+        let r = (HB[A0] * uy + HB[B0] * ty), gg = (HB[A0 + s1] * uy + HB[B0 + s1] * ty), bb = (HB[A0 + s2] * uy + HB[B0 + s2] * ty);
+        const sc = (HB[A0 + s11] * uy + HB[B0 + s11] * ty);
         let ks = 0;
         if (sc > 0.3) {
           // sand with a crisp, wind-ragged edge, fine grain and the odd shell or pebble
@@ -358,7 +365,7 @@ export class Renderer {
         const gb = (blade - 0.5) * 16 * amp * (1 - kd) * (1 - ks);
         r += gb * 0.8; gg += gb; bb += gb * 0.5;
         if (kd > 0) {
-          let er = (HR[A0 + s3] * uy + HR[B0 + s3] * ty), eg = (HR[A0 + s4] * uy + HR[B0 + s4] * ty), eb = (HR[A0 + s5] * uy + HR[B0 + s5] * ty);
+          let er = (HB[A0 + s3] * uy + HB[B0 + s3] * ty), eg = (HB[A0 + s4] * uy + HB[B0 + s4] * ty), eb = (HB[A0 + s5] * uy + HB[B0 + s5] * ty);
           const peb = nn > 0.972 ? 26 : nn < 0.03 ? -20 : (nn - 0.5) * 9;
           er += peb * amp; eg += peb * amp; eb += peb * 0.85 * amp;
           r += (er - r) * kd; gg += (eg - gg) * kd; bb += (eb - bb) * kd;
@@ -369,7 +376,7 @@ export class Renderer {
           r *= 1 - wet; gg *= 1 - wet * 0.82; bb *= 1 - wet * 0.55;
           const aw = sstep(0.475, 0.505, wf + (nn - 0.5) * 0.025 * amp);
           if (aw > 0) {
-            let wr = (HR[A0 + s7] * uy + HR[B0 + s7] * ty), wg = (HR[A0 + s8] * uy + HR[B0 + s8] * ty), wb = (HR[A0 + s9] * uy + HR[B0 + s9] * ty);
+            let wr = (HB[A0 + s7] * uy + HB[B0 + s7] * ty), wg = (HB[A0 + s8] * uy + HB[B0 + s8] * ty), wb = (HB[A0 + s9] * uy + HB[B0 + s9] * ty);
             const foam = (1 - sstep(0.5, 0.6, wf + (blade - 0.5) * 0.05)) * (nn > 0.3 ? 0.62 : 0.3);
             wr += (214 - wr) * foam; wg += (228 - wg) * foam; wb += (224 - wb) * foam;
             const sp = (nn - 0.5) * 4 * amp; wr += sp; wg += sp; wb += sp;
