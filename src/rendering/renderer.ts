@@ -854,7 +854,9 @@ export class Renderer {
     for (const b of s.buildings) {
       if (b.x + b.w < vx0 - 1 || b.x > vx1 + 1 || b.y + b.h < vy0 - 2 || b.y > vy1 + 3) continue;
       if (b.owner !== 0 && !(b.seen & 1)) continue;
-      list.push({ y: BUILDINGS[b.type].walkable ? -1 : b.y + b.h - 0.01, b });
+      // a gate in a north-south wall goes over the wall segment below it, whose stakes reach up into the gate's tile
+      const cfgB = BUILDINGS[b.type];
+      list.push({ y: cfgB.walkable ? -1 : b.y + b.h - 0.01 + (cfgB.gate && this.wallVariant(g, b) === 'v' ? 1.02 : 0), b });
     }
     for (const u of s.units) {
       if (u.inside || u.dead || u.x < vx0 - 1 || u.x > vx1 + 1 || u.y < vy0 - 1 || u.y > vy1 + 2) continue;
@@ -1073,7 +1075,7 @@ export class Renderer {
       const dmg = cfg.wall ? (f < 0.4 ? 1 : 0) : f < 0.33 ? 2 : f < 0.66 ? 1 : 0;
       // farms: one of four fields chosen from a hash of the position, never the same as the field
       // beside or above it; stubble once worked out
-      const variant = cfg.wall && !cfg.gate ? this.wallVariant(g, b) : b.type === 'farm' ? 'f' + this.farmVariant(g, b.x, b.y, 0) + (b.food <= 0 ? 'e' : '') : '';
+      const variant = cfg.wall ? this.wallVariant(g, b) : b.type === 'farm' ? 'f' + this.farmVariant(g, b.x, b.y, 0) + (b.food <= 0 ? 'e' : '') : '';
       ctx.drawImage(buildingSprite(b.type, civ, color, dmg, variant, age), dx, dy, dw, dh);
       if (!small && !cfg.wall && !cfg.walkable) {
         const meta = buildingMeta(b.type, civ, age);

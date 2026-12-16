@@ -684,7 +684,7 @@ export function drawBuilding(p: Painter, type: string, variant = 'h') {
         const Lw: Look = { ...look(p), wall: 'logs', col: p.age === 0 ? '#7d5c38' : '#86643e', plinth: 0, glazed: false };
         if (vert) {
           const b = blk(ox, oy, 7, 0, 14, 26, 30);
-          house(p, b, { roof: 'pyr', L: Lw, door: 0, win: 0, sideWin: 0, seed: 61, ov: 2.5, side: (x2, b2) => { x2.fillStyle = '#1a140e'; x2.fillRect(b2.d * 0.2, b2.h - 21, b2.d * 0.6, 21); planks(x2, b2.d * 0.22, b2.h - 20, b2.d * 0.56, 20, '#6a4a28', 63, true, 3.6); x2.fillStyle = PAL.iron; x2.fillRect(b2.d * 0.22, b2.h - 15, b2.d * 0.56, 1.2); x2.fillRect(b2.d * 0.22, b2.h - 6, b2.d * 0.56, 1.2); } });
+          house(p, b, { roof: 'pyr', L: Lw, door: 0, win: 0, sideWin: 0, seed: 61, ov: 2.5, side: (x2, b2) => { x2.fillStyle = '#1a140e'; x2.fillRect(b2.d * 0.14, b2.h - 22, b2.d * 0.72, 22); planks(x2, b2.d * 0.16, b2.h - 21, b2.d * 0.68, 21, '#b08850', 63, true, 4); x2.fillStyle = '#e8d8b0'; x2.fillRect(b2.d * 0.16, b2.h - 21, b2.d * 0.68, 1); x2.fillStyle = PAL.iron; x2.fillRect(b2.d * 0.22, b2.h - 15, b2.d * 0.56, 1.2); x2.fillRect(b2.d * 0.22, b2.h - 6, b2.d * 0.56, 1.2); } });
           banner(x, b.x + b.w / 2, b.y - b.h + 4, 5, 7.5, color);
         } else {
           const tb = (u: number) => blk(ox, oy, u, 2, 8, 12, 34);

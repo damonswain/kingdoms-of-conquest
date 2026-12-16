@@ -131,7 +131,7 @@ function weaponOf(L: Look, tool: string) { return tool || L.weapon; }
 function carry(P: ManPose, wk: string, L: Look) {
   switch (wk) {
     case 'sword': case 'long': case 'axe': P.hx = 4.4; P.hy = 7.8; P.wa = -1.2; break;
-    case 'greataxe': P.hx = 3.6; P.hy = 4.2; P.wa = -2.05; P.two = 4.2; break; // over the shoulder
+    case 'greataxe': P.hx = 5; P.hy = 9.8; P.wa = -0.88; P.two = 0; break; // held low and forward, blade clear of his face
     case 'spear': case 'huntspear': P.hx = 4.6; P.hy = 6.2; P.wa = -1.5; break;
     case 'pike': P.hx = 4.2; P.hy = 5.6; P.wa = -1.52; P.slide = 0.3; break;
     case 'lance': P.hx = 4.4; P.hy = 6; P.wa = -0.95; P.slide = 0.32; break;
