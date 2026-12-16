@@ -769,13 +769,13 @@ const metas = new Map<string, BuildingMeta>();
 export const SHADOW_PAD = 72;
 const SHADOW_SHEAR = 0.6, SHADOW_FLAT = 0.2;
 
-function paint(type: string, civId: string, color: string, variant: string): { cv: HTMLCanvasElement; meta: BuildingMeta; shadow: HTMLCanvasElement } {
+function paint(type: string, civId: string, color: string, variant: string, age: number): { cv: HTMLCanvasElement; meta: BuildingMeta; shadow: HTMLCanvasElement } {
   const cfg = BUILDINGS[type];
   const w = cfg.w * 32, h = cfg.h * 32, base = BTOP + h - 3;
   const [ground, g] = canvas(w, h + BTOP);
   const [body, x] = canvas(w, h + BTOP);
   const meta: BuildingMeta = { flags: [], smoke: [], mill: null };
-  drawBuilding({ x, g, civ: CIVS[civId] ?? CIVS.english, color, meta, W: w, H: h, base }, type, variant);
+  drawBuilding({ x, g, civ: CIVS[civId] ?? CIVS.english, color, meta, W: w, H: h, base, age }, type, variant);
   // the cast shadow: the structure's silhouette laid over to the right along the ground
   const [shadow, sx] = canvas(w + SHADOW_PAD, h + BTOP, 1);
   if (!cfg.walkable) {
@@ -790,26 +790,30 @@ function paint(type: string, civId: string, color: string, variant: string): { c
 }
 
 /** The shadow a finished building throws on the ground. Draw it at the sprite's origin, SHADOW_PAD wider, before any building. */
-export function buildingShadow(type: string, civId: string, variant = ''): HTMLCanvasElement {
-  const key = `bs|${type}|${civId}|${variant}`;
+export function buildingShadow(type: string, civId: string, variant = '', age = 2): HTMLCanvasElement {
+  const key = `bs|${type}|${civId}|${variant}|${age}`;
   let c = cache.get(key);
-  if (!c) { buildingSprite(type, civId, '#888888', 0, variant); c = cache.get(key)!; }
+  if (!c) { buildingSprite(type, civId, '#888888', 0, variant, age); c = cache.get(key)!; }
   return c;
 }
 
-/** Building picture. damage: 0 sound · 1 battered · 2 nearly ruined. variant: wall orientation ('h', 'v' or 'x'). */
-export function buildingSprite(type: string, civId: string, color: string, damage = 0, variant = ''): HTMLCanvasElement {
-  const key = `b|${type}|${civId}|${color}|${damage}|${variant}`;
+/**
+ * Building picture. damage: 0 sound · 1 battered · 2 nearly ruined. variant: wall orientation ('h', 'v' or 'x')
+ * or farm layout. age: the owner's age (0 Dark, 1 Feudal, 2 Castle); buildings are rebuilt in the style of each age.
+ */
+export function buildingSprite(type: string, civId: string, color: string, damage = 0, variant = '', age = 2): HTMLCanvasElement {
+  age = BUILDINGS[type].walkable ? 2 : Math.max(0, Math.min(2, age | 0)); // fields look the same in every age
+  const key = `b|${type}|${civId}|${color}|${damage}|${variant}|${age}`;
   let c = cache.get(key);
   if (c) return c;
   if (damage === 0) {
-    const { cv, meta, shadow } = paint(type, civId, color, variant || 'h');
-    metas.set(`${type}|${civId}`, meta);
-    if (!cache.has(`bs|${type}|${civId}|${variant}`)) cache.set(`bs|${type}|${civId}|${variant}`, shadow);
+    const { cv, meta, shadow } = paint(type, civId, color, variant || 'h', age);
+    metas.set(`${type}|${civId}|${age}`, meta);
+    if (!cache.has(`bs|${type}|${civId}|${variant}|${age}`)) cache.set(`bs|${type}|${civId}|${variant}|${age}`, shadow);
     c = cv;
   } else {
     // scorch marks, cracks and holes, clipped to the building's own shape
-    const src = buildingSprite(type, civId, color, 0, variant);
+    const src = buildingSprite(type, civId, color, 0, variant, age);
     const W = src.width / S, H = src.height / S;
     const [d, x] = canvas(W, H);
     x.drawImage(src, 0, 0, W, H);
@@ -831,21 +835,21 @@ export function buildingSprite(type: string, civId: string, color: string, damag
   return c;
 }
 /** Where a building's flags, chimneys and windmill sails sit (logical sprite pixels). */
-export function buildingMeta(type: string, civId: string): BuildingMeta {
-  let m = metas.get(`${type}|${civId}`);
-  if (!m) { buildingSprite(type, civId, '#888888'); m = metas.get(`${type}|${civId}`)!; }
+export function buildingMeta(type: string, civId: string, age = 2): BuildingMeta {
+  let m = metas.get(`${type}|${civId}|${age}`);
+  if (!m) { buildingSprite(type, civId, '#888888', 0, '', age); m = metas.get(`${type}|${civId}|${age}`)!; }
   return m;
 }
 
 /** Construction stages: 0 marked-out foundation · 1 frame and scaffolding · 2 walls up, roof going on. */
-export function constructionSprite(type: string, civId: string, color: string, stage: number): HTMLCanvasElement {
-  const key = `c|${type}|${civId}|${color}|${stage}`;
+export function constructionSprite(type: string, civId: string, color: string, stage: number, age = 2): HTMLCanvasElement {
+  const key = `c|${type}|${civId}|${color}|${stage}|${age}`;
   let c = cache.get(key);
   if (c) return c;
   const cfg = BUILDINGS[type];
   const W = cfg.w * 32, H = cfg.h * 32, base = BTOP + H - 3;
   const [cv, x] = canvas(W, H + BTOP);
-  const full = buildingSprite(type, civId, color);
+  const full = buildingSprite(type, civId, color, 0, '', age);
   if (cfg.wall || cfg.walkable) {
     // walls and fields simply rise out of the ground
     const f = [0.3, 0.6, 0.85][stage];
