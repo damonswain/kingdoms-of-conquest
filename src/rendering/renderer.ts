@@ -63,6 +63,20 @@ function nz(x: number, y: number): number {
   const a = NOISE[y0 | x0], b = NOISE[y0 | x1], c = NOISE[y1 | x0], d = NOISE[y1 | x1];
   return a + (b - a) * tx + (c - a) * ty + (a - b - c + d) * tx * ty;
 }
+// The terrain material pass samples five noise fields on the pixel grid. nz() is separable in
+// its lookups, so each field's column terms (cells and smoothed fraction) are worked out once
+// per chunk and its row terms once per row: the same numbers nz() computes, far fewer times.
+const NZ_F: [number, number, number][] = [[0.093, 0, 0], [0.093, 71.3, 13.7], [0.027, 40, 17], [0.011, 5, 9], [0.041, 200, 77]];
+const NZ_N = NZ_F.length;
+/** Fill axis terms for field f at pixel coordinates p0..p0+n-1: cell index (x0, x1 or y0<<8, y1<<8) and smoothed fraction. */
+function nzAxis(lo: Int32Array, hi: Int32Array, t: Float64Array, f: number, p0: number, n: number, off: number, shift: number) {
+  const k = NZ_F[f][0], o = NZ_F[f][1 + off], base = f * n;
+  for (let i = 0; i < n; i++) {
+    const v = (p0 + i) * k + o, vi = Math.floor(v);
+    let tv = v - vi; tv = tv * tv * (3 - 2 * tv);
+    lo[base + i] = (vi & 255) << shift; hi[base + i] = ((vi + 1) & 255) << shift; t[base + i] = tv;
+  }
+}
 const sstep = (a: number, b: number, v: number) => { const t = v <= a ? 0 : v >= b ? 1 : (v - a) / (b - a); return t * t * (3 - 2 * t); };
 /** Integer hash of a pixel position, 0..1. */
 function ihash(x: number, y: number): number {
@@ -182,6 +196,8 @@ export class Renderer {
   // seam. (They used to be upscaled by the browser with imageSmoothingQuality 'high', which
   // clamps at the canvas edge and resamples differently from one canvas to the next.)
   private lowRes = new Float32Array((BR + 2) * (BR + 2) * NC);
+  private nzCx0 = new Int32Array(NZ_N * (BR + 2)); private nzCx1 = new Int32Array(NZ_N * (BR + 2)); private nzCt = new Float64Array(NZ_N * (BR + 2));
+  private nzRy0 = new Int32Array(NZ_N * (BR + 2)); private nzRy1 = new Int32Array(NZ_N * (BR + 2)); private nzRt = new Float64Array(NZ_N * (BR + 2));
   /** Paint one chunk's ground into baseImg (CH*TILE px square) or baseFar (BR px square). */
   private genBase(g: Game, cx: number, cy: number, far: boolean): ImageData { this.material(g, cx, cy); return this.compose(cx, cy, far); }
   /** The material pass for one chunk, into lowRes. */
@@ -206,12 +222,21 @@ export class Renderer {
       fwb[k] = s / 25; fdb[k] = d / 9;
     }
     const L = this.lowRes, LW = BR + 2;
+    const CX0 = this.nzCx0, CX1 = this.nzCx1, CT = this.nzCt, RY0 = this.nzRy0, RY1 = this.nzRy1, RT = this.nzRt;
+    for (let f = 0; f < NZ_N; f++) { nzAxis(CX0, CX1, CT, f, x0 * BP - 1, LW, 0, 0); nzAxis(RY0, RY1, RT, f, y0 * BP - 1, LW, 1, 8); }
+    const N = NOISE;
+    // one noise field at column c of the current row (same arithmetic as nz)
+    const at = (f: number, c: number, r: number) => {
+      const xc = f * LW + c, yr = f * LW + r, xa = CX0[xc], xb = CX1[xc], ya = RY0[yr], yb = RY1[yr], tx = CT[xc], ty = RT[yr];
+      const a = N[ya | xa], b = N[ya | xb], cc = N[yb | xa], d = N[yb | xb];
+      return a + (b - a) * tx + (cc - a) * ty + (a - b - cc + d) * tx * ty;
+    };
     for (let py = -1; py <= BR; py++) {
-      const v = y0 + (py + 0.5) / BP, gyp = y0 * BP + py;
+      const v = y0 + (py + 0.5) / BP, ri = py + 1;
       for (let px = -1; px <= BR; px++) {
-        const u = x0 + (px + 0.5) / BP, gxp = x0 * BP + px;
-        const n1 = nz(gxp * 0.093, gyp * 0.093), n1b = nz(gxp * 0.093 + 71.3, gyp * 0.093 + 13.7);
-        const n2 = nz(gxp * 0.027 + 40, gyp * 0.027 + 17), n4 = nz(gxp * 0.011 + 5, gyp * 0.011 + 9);
+        const u = x0 + (px + 0.5) / BP, ci = px + 1;
+        const n1 = at(0, ci, ri), n1b = at(1, ci, ri);
+        const n2 = at(2, ci, ri), n4 = at(3, ci, ri);
         // warp the lookup so borders wander instead of following the tile grid
         const fx = u + (n1 - 0.5) * 0.7 + (n2 - 0.5) * 0.3 - 0.5 - (x0 - GA), fy = v + (n1b - 0.5) * 0.7 + (n4 - 0.5) * 0.3 - 0.5 - (y0 - GA);
         let ix = Math.floor(fx), iy = Math.floor(fy);
@@ -245,7 +270,7 @@ export class Renderer {
         } else {
           // earth: roads, yards and paths, worn ground; a faint patch of bare soil here and there
           const dv = (fd[k] * w00 + fd[k + 1] * w10 + fd[k + G] * w01 + fd[k + G + 1] * w11), nv = (fn[k] * w00 + fn[k + 1] * w10 + fn[k + G] * w01 + fn[k + G + 1] * w11);
-          const bare = sstep(0.66, 0.8, nz(gxp * 0.041 + 200, gyp * 0.041 + 77) * 0.72 + n1 * 0.28) * (1 - Math.min(1, fv * 2)) * (1 - ks);
+          const bare = sstep(0.66, 0.8, at(4, ci, ri) * 0.72 + n1 * 0.28) * (1 - Math.min(1, fv * 2)) * (1 - ks);
           // the 3x3 road field is smoother than the tile mask, so road edges do not show the tile staircase
           dd = dv * 0.4 + Math.min(1, (fdb[k] * w00 + fdb[k + 1] * w10 + fdb[k + G] * w01 + fdb[k + G + 1] * w11) * 1.6) * 0.6 + nv * 0.82 + bare * 0.22 + (n1 - 0.5) * 0.2;
         }
