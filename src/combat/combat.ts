@@ -207,10 +207,17 @@ export function acquire(g: Game, u: Unit, radius: number): number {
   for (const b of g.buildingsNear(u.x, u.y, radius)) {
     if (!g.hostile(u.owner, b.owner) || (only >= 0 && b.owner !== only)) continue;
     const d = distRect(u.x, u.y, b);
-    if (BUILDINGS[b.type].wall) { if (d < wd) { wd = d; wall = b.id; } }
+    if (BUILDINGS[b.type].wall) { if (d < wd && wallWorth(g, u, b.type)) { wd = d; wall = b.id; } }
     else if (d < bd) { bd = d; best = b.id; }
   }
   return best || wall;
+}
+
+/** A wall is only picked up automatically by a unit that does real damage to it (more than 4 a blow): swords, lances and arrows leave stone walls to the rams. */
+function wallWorth(g: Game, u: Unit, type: string): boolean {
+  const c = UNITS[u.type], w = BUILDINGS[type];
+  const pierce = !!c.projectile && c.projectile !== 'rock';
+  return unitStats(g, u).attack * (c.bonus.building ?? 1) - (pierce ? w.pierceArmor : w.armor) > 4;
 }
 
 export const targetRadius = (t: Unit | Building) => (isUnit(t) ? unitRadius(t.type) : 0);

@@ -20,8 +20,9 @@ export const H = 256;
 export const N = W * H;
 
 export type Order =
-  | { t: 'move'; x: number; y: number; gx: number; gy: number }
-  | { t: 'amove'; x: number; y: number; gx: number; gy: number }
+  | { t: 'move'; x: number; y: number; gx: number; gy: number; face?: number }
+  /** pace: most tiles per second while marching with a group (attack-move keeps to the main body's pace); face: which way to face on arrival. */
+  | { t: 'amove'; x: number; y: number; gx: number; gy: number; pace?: number; face?: number }
   | { t: 'attack'; id: number }
   | { t: 'hunt'; id: number }
   /** node = resource node id or farm building id (0 for a tree at tx,ty). phase 0 go, 1 work, 2 return */
@@ -219,6 +220,10 @@ export interface AIState {
   log: string[];
   /** Attack in progress: marching to the staging point (x,y) until `until`, then the assault. Absent in old saves. */
   march?: { x: number; y: number; until: number } | null;
+  /** Siege in progress (see besiege in ai/ai.ts): where the army waits out of arrow range, the wall being broken (0 = none, -1 = not looked for yet), when it began. Absent in old saves. */
+  siege?: { x: number; y: number; wall: number; since: number; checked: number } | null;
+  /** The last attack found the enemy too strongly held without siege engines: build rams before the next one. Absent in old saves. */
+  wantSiege?: boolean;
 }
 
 export interface FallenHero {

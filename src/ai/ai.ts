@@ -16,8 +16,9 @@ import { buildingMaxHp, garrisonCapacity, isStronghold, unitStats } from '../ent
 import { findNodeNear, findTreeNear, findFarmNear, gatherOrderFor, harvestable, sourceLoad, noteGather, crowdCost, findForestNear } from '../resources/gathering';
 import { trainProblem, techProblem, techCost } from '../systems/buildings';
 import { releaseUnit } from '../healing/garrison';
-import { archerSteps, mansWalls, volleyCapable } from '../combat/volley';
+import { archerSteps, buildingArrows, mansWalls, volleyCapable } from '../combat/volley';
 import { militaryStrength, marketTrade } from '../diplomacy/diplomacy';
+import { eliminate } from '../systems/victory';
 
 export function updateAI(g: Game) {
   const s = g.s;
@@ -517,7 +518,8 @@ function construction(g: Game, c: Ctx) {
   }
   if (p.age >= 2) {
     // expansion: a new Town Center beside distant gold
-    const wantTC = have('townCenter') < 1 + pers.extraTCs + d.extraTCs && vils.length >= 24 && vils.length < Math.round(d.vilTarget[2] * pers.vilMult) - 6;
+    // (an expansionist settles new land even with its workforce complete: that is its way of growing)
+    const wantTC = have('townCenter') < 1 + pers.extraTCs + d.extraTCs && vils.length >= 24 && (pers.extraTCs >= 2 || vils.length < Math.round(d.vilTarget[2] * pers.vilMult) - 6);
     // save up for it: soldiers wait, the next settlement trains villagers for good
     if (wantTC && !can(g, c, BUILDINGS.townCenter.cost)) { c.reserve.wood += BUILDINGS.townCenter.cost.wood ?? 0; c.reserve.stone += BUILDINGS.townCenter.cost.stone ?? 0; }
     if (wantTC && can(g, c, BUILDINGS.townCenter.cost)) {
@@ -527,6 +529,7 @@ function construction(g: Game, c: Ctx) {
         if (build(g, c, 'townCenter', n.x, n.y, 4, 9, nearestVillager(c, home.x, home.y, 4))) { log(st, g, 'expanding to a new settlement'); return; }
       }
     }
+    if (st.wantSiege && war && tryBuild('siegeWorkshop', 1)) return;
     if (tryBuild('castle', pers.castles, front, 3, 16, 4)) return;
     if (tryBuild('monastery', 1) || (war && tryBuild('siegeWorkshop', 1))) return;
     if (tryBuild('fortress', pers.fortresses, front, 6, 22, 3)) return;
@@ -576,7 +579,8 @@ function pickUnit(g: Game, c: Ctx, b: Building, enemyMix: Record<string, number>
   const n = c.army.length + c.garrisoned.length;
   const count = (t: string) => c.army.filter((u) => u.type === t).length;
   if (b.type === 'siegeWorkshop') {
-    if (count('ram') < Math.min(4, 1 + n / 14)) return 'ram';
+    // after a town proved too strong for soldiers alone, rams come first
+    if (count('ram') < (c.st.wantSiege ? Math.min(5, 3 + n / 20) : Math.min(4, 1 + n / 14))) return 'ram';
     if (count('catapult') < Math.min(4, n / 16)) return 'catapult';
     return null;
   }
@@ -600,6 +604,9 @@ function military(g: Game, c: Ctx, underAttack: boolean) {
   const vilTarget = d.vilTarget[p.age] * pers.vilMult;
   if (!underAttack && vils.length < vilTarget * 0.55) return;
   let size = c.army.length + c.garrisoned.length;
+  // a rushing personality fields its first soldiers in the Dark Age, before saving for the next age
+  const rush = p.age === 0 ? Math.round(pers.rush * d.attackSizeMult) : 0;
+  if (rush > 0 && s.aiAggression > 0) target = Math.max(target, rush);
   // look at what the enemy fields so we can counter it
   const mix: Record<string, number> = {};
   if (d.counters && c.st.targetPlayer >= 0) {
@@ -617,7 +624,7 @@ function military(g: Game, c: Ctx, underAttack: boolean) {
     if (b.queue.length >= 2 || size >= target) continue;
     if (g.rand() > (weights[b.type] ?? 1) * 0.7) continue;
     const t = pickUnit(g, c, b, mix);
-    if (!t || !can(g, c, UNITS[t].cost)) continue;
+    if (!t || !(size < rush ? g.canAfford(p, UNITS[t].cost) : can(g, c, UNITS[t].cost))) continue;
     if (train(g, b, t) === '') size++;
   }
 }
@@ -657,9 +664,15 @@ function tactics(g: Game, c: Ctx): boolean {
     if (stray.length) orderMove(g, stray, rally.x, rally.y, false, true);
     const need = Math.min(d.maxArmy * pers.armyMult * 0.8, Math.round(pers.attackSize * d.attackSizeMult + Math.floor(s.time / 600) * 3));
     const helping = st.helpUntil > s.time;
-    if (!set.dev.noAiAttacks && aggr > 0 && enemies.length && (helping || (s.time >= pers.firstAttack / aggr && s.time >= st.attackAt && field.length >= need))) {
+    // a town that turned the last attack away needs rams: wait for them while a workshop can make them (but not for ever)
+    const rams = field.filter((u) => u.type === 'ram').length;
+    const siegeReady = !st.wantSiege || rams >= 2 || !(c.B.siegeWorkshop ?? []).some((b) => b.progress >= 1) || field.length >= need * 2;
+    // a rival with no army left is finished off now, whatever the schedule says
+    const prey = enemies.find((e) => beaten(g, e.id, field.length));
+    if (!set.dev.noAiAttacks && aggr > 0 && enemies.length && ((prey && siegeReady) || helping || (s.time >= pers.firstAttack / aggr && s.time >= st.attackAt && field.length >= need && siegeReady))) {
       let target = enemies[0];
-      if (helping && enemies.some((e) => e.id === st.targetPlayer)) target = enemies.find((e) => e.id === st.targetPlayer)!;
+      if (prey) target = prey;
+      else if (helping && enemies.some((e) => e.id === st.targetPlayer)) target = enemies.find((e) => e.id === st.targetPlayer)!;
       else if (d.target === 'random') target = enemies[g.randInt(0, enemies.length - 1)];
       else if (d.target === 'nearest') target = enemies.slice().sort((a, b) => Math.hypot(a.startX - home.x, a.startY - home.y) - Math.hypot(b.startX - home.x, b.startY - home.y))[0];
       else target = enemies.slice().sort((a, b) => militaryStrength(g, a.id) - militaryStrength(g, b.id))[0];
@@ -677,7 +690,8 @@ function tactics(g: Game, c: Ctx): boolean {
     const resSet = new Set(reserves);
     const front = st.march === undefined ? field : field.filter((u) => !resSet.has(u));
     const main = mainBody(front);
-    const losing = d.counters && main.units.length >= 4 && localOdds(g, p.id, main.x, main.y, main.units) < 0.6;
+    // judging the odds on the spot: Hard and above always, and any raider (it attacks early and small)
+    const losing = (d.counters || pers.raid) && d.retreats && main.units.length >= 4 && localOdds(g, p.id, main.x, main.y, main.units) < 0.6;
     if (field.length < Math.max(3, st.attackStartSize * d.regroup) || losing || (!front.length && st.march !== undefined)) {
       st.mode = 'retreat'; st.march = null; st.attackAt = s.time + pers.attackCooldown / Math.max(0.3, aggr);
       log(st, g, losing ? 'outmatched — falling back' : 'attack broken off — regrouping');
@@ -697,12 +711,17 @@ function tactics(g: Game, c: Ctx): boolean {
       if (dd < bd) { bd = dd; best = { x: b.x + b.w / 2, y: b.y + b.h / 2 }; }
     }
     if (!best) for (const u of s.units) if (u.owner === tp.id && !u.dead && !u.inside) { const dd = Math.hypot(u.x - main.x, u.y - main.y); if (dd < bd) { bd = dd; best = { x: u.x, y: u.y }; } }
+    // a small raiding party goes for the workers out of reach of the towers, not for the Town Center
+    if (pers.raid && front.length < RAID_MAX) best = raidTarget(g, tp.id, main.x, main.y) ?? best;
+    // the enemy has no army left: only its Town Centers and villagers matter now
+    const finish = beaten(g, tp.id, field.length);
+    if (finish) best = finishTarget(g, tp.id, main.x, main.y) ?? best;
     if (best) {
-      // march first to a staging point outside the enemy town and wait for the slow ones
-      if (st.march === undefined || (st.march === null && Math.hypot(best.x - main.x, best.y - main.y) > 30 && !main.units.some((u) => u.target))) {
-        const dx = best.x - main.x, dy = best.y - main.y, dl = Math.hypot(dx, dy) || 1;
-        const sp = g.nearestFree(best.x - (dx / dl) * 18, best.y - (dy / dl) * 18, p.id, 8) ?? { x: best.x - (dx / dl) * 18, y: best.y - (dy / dl) * 18 };
-        st.march = { x: sp.x, y: sp.y, until: s.time + dl / 1.6 + 25 };
+      // march first to a staging point outside the enemy town (out of reach of its arrows) and wait for the slow ones
+      if (st.march === undefined || (st.march === null && !finish && Math.hypot(best.x - main.x, best.y - main.y) > 30 && !main.units.some((u) => u.target))) {
+        const sp = stagingPoint(g, p.id, tp.id, main, best);
+        st.march = { x: sp.x, y: sp.y, until: s.time + Math.hypot(best.x - main.x, best.y - main.y) / 1.6 + 25 };
+        st.siege = null;
         orderMove(g, front.map((u) => u.id), sp.x, sp.y, false, true, 'line');
       }
       const m = st.march;
@@ -716,14 +735,235 @@ function tactics(g: Game, c: Ctx): boolean {
         }
       }
       if (!st.march) {
-        const idle = front.filter((u) => !u.order && !u.target);
-        if (idle.length) orderMove(g, idle.map((u) => u.id), best.x, best.y, false, true, 'line');
+        const plan = besiege(g, c, tp.id, front, best);
+        if (plan === 'retreat') {
+          st.mode = 'retreat'; st.march = null; st.siege = null; st.attackAt = s.time + pers.attackCooldown / Math.max(0.3, aggr);
+          orderMove(g, field.map((u) => u.id), rally.x, rally.y);
+          return threatened;
+        }
+        if (plan === 'assault' && finish) huntDown(g, tp.id, front);
+        else if (plan === 'assault') {
+          const idle = front.filter((u) => !u.order && !u.target);
+          if (idle.length) orderMove(g, idle.map((u) => u.id), best.x, best.y, false, true, 'line');
+        }
       }
     }
   } else if (st.mode === 'retreat') {
     if (s.time > st.attackAt - pers.attackCooldown / Math.max(0.3, aggr) + 40) st.mode = 'build';
   }
   return threatened;
+}
+
+// ---------------------------------------------------------------------------------
+// Sieges. A town held by strongholds or stone walls is not stormed with soldiers: the army
+// waits out of arrow range while rams break in at one point and knock the strongholds down,
+// catapults hit what they can reach from safety, and the attack is called off when the rams
+// are lost. The assault proper begins once the arrows have stopped.
+// ---------------------------------------------------------------------------------
+/** Tiles kept between the army's waiting place and the reach of the enemy's arrows. */
+export const SIEGE_MARGIN = 4;
+/** Largest share of its health an army expects to lose to the strongholds' arrows while it hacks them down, for it to storm them without siege engines. */
+export const STORM_LOSS = 0.5;
+/** A siege that has not taken a stronghold in this long is given up. */
+export const SIEGE_TIMEOUT = 300;
+
+/** Arrow damage per second of an armed building, garrison included. */
+export function fortDps(g: Game, b: Building): number {
+  const a = BUILDINGS[b.type].attack;
+  return a ? (a.dmg * buildingArrows(g, b)) / a.reload : 0;
+}
+/** The enemy's finished armed buildings around (x,y). */
+function fortsNear(g: Game, tp: number, x: number, y: number, r: number): Building[] {
+  return g.s.buildings.filter((b) => b.owner === tp && !b.dead && b.progress >= 1 && BUILDINGS[b.type].attack && distRect(x, y, b) < r);
+}
+/** Is (x,y) out of reach of every armed building of `tp` (by `margin` tiles more than its range)? `skip` is left out. */
+export function outOfRange(g: Game, tp: number, x: number, y: number, margin: number, skip = 0): boolean {
+  for (const b of g.s.buildings) {
+    if (b.owner !== tp || b.dead || b.progress < 1 || b.id === skip) continue;
+    const a = BUILDINGS[b.type].attack;
+    if (a && distRect(x, y, b) < a.range + margin) return false;
+  }
+  return true;
+}
+
+/** Where an army coming from `from` waits before attacking `to`: 18 tiles short of it, and further back until out of arrow range. */
+export function stagingPoint(g: Game, pid: number, tp: number, from: { x: number; y: number }, to: { x: number; y: number }): { x: number; y: number } {
+  const dx = to.x - from.x, dy = to.y - from.y, dl = Math.hypot(dx, dy) || 1;
+  let k = Math.min(18, dl);
+  for (; k < Math.min(dl, 40); k += 2) if (outOfRange(g, tp, to.x - (dx / dl) * k, to.y - (dy / dl) * k, SIEGE_MARGIN)) break;
+  const x = to.x - (dx / dl) * k, y = to.y - (dy / dl) * k;
+  return g.nearestFree(x, y, pid, 8) ?? { x, y };
+}
+
+/**
+ * The wall or gate to break when walls stand between (x,y) and the building `b`: the one where a
+ * path from (x,y) runs out, a gate if one is close (gates are weaker). 0 when the way is open.
+ */
+export function breachPoint(g: Game, pid: number, tp: number, x: number, y: number, b: { x: number; y: number; w: number; h: number }): number {
+  const path = g.paths.find(x | 0, y | 0, b.x, b.y, b.x + b.w - 1, b.y + b.h - 1, 1, pid, x, y, 6000);
+  const ex = path.length ? path[path.length - 2] : x, ey = path.length ? path[path.length - 1] : y;
+  if (distRect(ex, ey, b) <= 2) return 0;
+  let best: Building | null = null, bd = 1e9;
+  for (const w of g.buildingsNear(ex, ey, 6)) {
+    if (w.owner !== tp || w.dead || !BUILDINGS[w.type].wall) continue;
+    const d = distRect(ex, ey, w) - (BUILDINGS[w.type].gate ? 3 : 0);
+    if (d < bd) { bd = d; best = w; }
+  }
+  return best ? best.id : 0;
+}
+
+/**
+ * Decide how to take the town around `obj` with the army `front`: 'assault' when nothing there
+ * needs siege engines (or they have done their work), 'siege' while rams and catapults are at
+ * work and everyone else waits out of range, 'retreat' when the town cannot be taken.
+ */
+export function besiege(g: Game, c: Ctx, tp: number, front: Unit[], obj: { x: number; y: number }): 'assault' | 'siege' | 'retreat' {
+  const st = c.st, now = g.s.time;
+  const forts = fortsNear(g, tp, obj.x, obj.y, 24);
+  let dps = 0, hp = 0, fortHp = 0, hit = 0;
+  for (const b of forts) { dps += fortDps(g, b); fortHp += b.hp; }
+  const rams: Unit[] = [], cats: Unit[] = [], line: Unit[] = [];
+  for (const u of front) { if (u.type === 'ram') rams.push(u); else if (UNITS[u.type].cls === 'siege') cats.push(u); else { line.push(u); hp += u.hp; } }
+  const sg = st.siege ?? (st.siege = { x: 0, y: 0, wall: -1, since: now, checked: 0 });
+  if (!sg.x) { const sp = stagingPoint(g, c.p.id, tp, mainBody(front), obj); sg.x = sp.x; sg.y = sp.y; }
+  // the strongest stronghold near the objective is what the rams go for
+  const key = forts.slice().sort((a, b) => fortDps(g, b) - fortDps(g, a) || a.id - b.id)[0] ?? null;
+  // walls in the way: look for a breach now and then (it may have opened by itself)
+  const goal = key ?? g.s.buildings.find((b) => b.owner === tp && !b.dead && !BUILDINGS[b.type].wall && distRect(obj.x, obj.y, b) < 2);
+  if (goal && (sg.wall < 0 || now - sg.checked > 30 || (sg.wall > 0 && !g.buildings.get(sg.wall)))) { sg.wall = breachPoint(g, c.p.id, tp, sg.x, sg.y, goal); sg.checked = now; }
+  const wall = sg.wall > 0 ? g.buildings.get(sg.wall) : undefined;
+  const stone = !!wall && wall.type !== 'palisade';
+  // storm them if the soldiers can hack the strongholds down before the arrows take half of them
+  // (the fire slackens as strongholds fall, hence half the full rate over the time it takes)
+  if (key) for (const u of line) {
+    const st2 = unitStats(g, u), cu = UNITS[u.type], w = BUILDINGS[key.type];
+    if (cu.attack <= 0) continue;
+    const pierce = !!cu.projectile && cu.projectile !== 'rock';
+    hit += Math.max(1, st2.attack * (cu.bonus.building ?? 1) - (pierce ? w.pierceArmor : w.armor)) / st2.reload;
+  }
+  const storm = !forts.length || (hit > 0 && dps * (fortHp / hit) * 0.5 <= hp * STORM_LOSS);
+  if (storm && !stone) { st.siege = null; return 'assault'; }
+  if (!rams.length) {
+    // without rams: soldiers can hack through a palisade under light fire, but not stone or a castle's arrows
+    st.wantSiege = true;
+    log(st, g, cats.length || sg.wall >= 0 && now > sg.since ? 'the siege engines are lost — calling the attack off' : `${forts.length ? 'too strongly held' : 'walled in'} — calling the attack off until siege engines are ready`);
+    return 'retreat';
+  }
+  // the clock starts when the rams are there, not while they trundle up
+  if (!rams.some((r) => Math.hypot(r.x - sg.x, r.y - sg.y) < 20)) sg.since = now;
+  if (now - sg.since > SIEGE_TIMEOUT) { st.wantSiege = true; log(st, g, 'the siege has failed — falling back'); return 'retreat'; }
+  // rams: the breach first, then the strongholds, strongest first
+  const ramTarget = wall ?? key;
+  if (!ramTarget) { st.siege = null; return 'assault'; }
+  for (const r of rams) {
+    r.autoRetreat = false; // an engine under the walls stays at its work: walking away to heal would end the siege
+    const o = r.order;
+    if (o?.t === 'attack' && g.buildings.get(o.id) && (o.id === ramTarget.id || (!wall && forts.some((f) => f.id === o.id)))) continue;
+    give(g, r, { t: 'attack', id: ramTarget.id });
+  }
+  // catapults: whatever they can hit from a spot out of reach of every other armed building
+  for (const k of cats) {
+    if (k.order?.t === 'attack' && g.buildings.get(k.order.id)) continue;
+    const t = catapultTarget(g, tp, k, wall, obj);
+    if (t) give(g, k, { t: 'attack', id: t.id });
+    else if (Math.hypot(k.x - sg.x, k.y - sg.y) > 6 && !k.order) orderMove(g, [k.id], sg.x, sg.y);
+  }
+  // everyone else waits out of range and fights whoever comes out
+  const away = line.filter((u) => !u.target && Math.hypot(u.x - sg.x, u.y - sg.y) > 7 && !(u.order?.t === 'amove' && Math.hypot(u.order.gx - sg.x, u.order.gy - sg.y) < 3));
+  if (away.length) orderMove(g, away.map((u) => u.id), sg.x, sg.y, false, true, 'line');
+  if (st.wantSiege) { st.wantSiege = false; log(st, g, `siege: ${rams.length} rams${cats.length ? ` and ${cats.length} catapults` : ''} at work`); }
+  return 'siege';
+}
+
+/** A building a catapult can bombard while standing out of reach of every other armed building: the breach first, then towers and anything else, nearest first. */
+function catapultTarget(g: Game, tp: number, k: Unit, wall: Building | undefined, obj: { x: number; y: number }): Building | null {
+  const range = UNITS[k.type].range;
+  const safe = (b: Building) => {
+    const a = BUILDINGS[b.type].attack;
+    if (a && a.range >= range) return false;
+    // where the catapult would stand: short of its range on the near side
+    const cx = b.x + b.w / 2, cy = b.y + b.h / 2, d = Math.hypot(k.x - cx, k.y - cy) || 1;
+    const k2 = Math.min(d, range - 0.5 + Math.max(b.w, b.h) / 2);
+    return outOfRange(g, tp, cx + ((k.x - cx) / d) * k2, cy + ((k.y - cy) / d) * k2, 1, b.id);
+  };
+  if (wall && safe(wall)) return wall;
+  let best: Building | null = null, bd = 1e9;
+  for (const b of g.buildingsNear(obj.x, obj.y, 22)) {
+    if (b.owner !== tp || b.dead || (BUILDINGS[b.type].wall && b !== wall)) continue;
+    const d = Math.hypot(b.x - k.x, b.y - k.y) * (BUILDINGS[b.type].attack ? 0.5 : 1);
+    if (d < bd && safe(b)) { bd = d; best = b; }
+  }
+  return best;
+}
+
+// ---------------------------------------------------------------------------------
+// Endings. A rival whose army is gone is finished off: a kingdom falls when it has no Town
+// Center and no villagers left, so those are what the army hunts, spread over every one of
+// them, instead of razing houses one by one or going home to wait for the next attack.
+// ---------------------------------------------------------------------------------
+/** Our army must be at least this big, and four times theirs, to count a rival as beaten. */
+export const FINISH_ARMY = 8;
+/** Has `tp` (all but) lost its army against an army of `ours` soldiers in the field? */
+export function beaten(g: Game, tp: number, ours: number): boolean {
+  if (ours < FINISH_ARMY) return false;
+  let theirs = 0;
+  for (const u of g.s.units) if (u.owner === tp && !u.dead && UNITS[u.type].military && u.type !== 'scout') { theirs++; if (theirs * 4 > ours) return false; }
+  return true;
+}
+/** Town Centers (finished or not) and villagers of `tp`, and buildings with villagers sheltering inside. */
+function lastStand(g: Game, tp: number): { tcs: Building[]; vils: Unit[]; shelters: Building[] } {
+  const tcs: Building[] = [], shelters: Building[] = [], vils: Unit[] = [];
+  for (const b of g.s.buildings) {
+    if (b.owner !== tp || b.dead) continue;
+    if (b.type === 'townCenter') tcs.push(b);
+    else if (b.garrison.some((id) => g.units.get(id)?.type === 'villager')) shelters.push(b);
+  }
+  for (const u of g.s.units) if (u.owner === tp && !u.dead && !u.inside && u.type === 'villager') vils.push(u);
+  return { tcs, vils, shelters };
+}
+/** The nearest of what a beaten kingdom still needs to survive. */
+export function finishTarget(g: Game, tp: number, x: number, y: number): { x: number; y: number } | null {
+  const { tcs, vils, shelters } = lastStand(g, tp);
+  let best: { x: number; y: number } | null = null, bd = 1e9;
+  for (const b of [...tcs, ...shelters]) { const d = distRect(x, y, b) * 0.8; if (d < bd) { bd = d; best = { x: b.x + b.w / 2, y: b.y + b.h / 2 }; } }
+  for (const u of vils) { const d = Math.hypot(u.x - x, u.y - y); if (d < bd) { bd = d; best = { x: u.x, y: u.y }; } }
+  return best;
+}
+/** Send every idle soldier after the nearest Town Center, shelter or villager that is not already taken care of. */
+export function huntDown(g: Game, tp: number, front: Unit[]) {
+  const { tcs, vils, shelters } = lastStand(g, tp);
+  const on = new Map<number, number>();
+  for (const u of front) { const id = u.order?.t === 'attack' ? u.order.id : u.target; if (id) on.set(id, (on.get(id) ?? 0) + 1); }
+  for (const u of front) {
+    if (u.order || u.target || UNITS[u.type].attack <= 0) continue;
+    const walls = !!UNITS[u.type].onlyBuildings;
+    let best: Unit | Building | null = null, bd = 1e9;
+    for (const b of [...tcs, ...shelters]) { if ((on.get(b.id) ?? 0) >= 16) continue; const d = distRect(u.x, u.y, b) * 0.8; if (d < bd) { bd = d; best = b; } }
+    if (!walls) for (const v of vils) { if ((on.get(v.id) ?? 0) >= 2) continue; const d = Math.hypot(v.x - u.x, v.y - u.y); if (d < bd) { bd = d; best = v; } }
+    if (!best) continue;
+    give(g, u, { t: 'attack', id: best.id });
+    on.set(best.id, (on.get(best.id) ?? 0) + 1);
+  }
+}
+
+/** Raiders (see PersonalityCfg.raid) stop raiding and attack buildings once the army in the field is this big. */
+export const RAID_MAX = 15;
+/**
+ * Where a raiding party finds the most enemy villagers at work out of reach of their armed
+ * buildings (by range plus three tiles): the busiest such villager, a little nearer ones first.
+ */
+export function raidTarget(g: Game, tp: number, x: number, y: number): { x: number; y: number } | null {
+  const forts = g.s.buildings.filter((b) => b.owner === tp && b.progress >= 1 && BUILDINGS[b.type].attack);
+  let best: { x: number; y: number } | null = null, bs = -1e9;
+  for (const v of g.s.units) {
+    if (v.owner !== tp || v.dead || v.inside || v.type !== 'villager') continue;
+    if (forts.some((b) => distRect(v.x, v.y, b) < BUILDINGS[b.type].attack!.range + 3)) continue;
+    let n = 0;
+    g.forNear(v.x, v.y, 6, (w) => { if (w.owner === tp && w.type === 'villager' && !w.inside) n++; });
+    const sc = n * 10 - Math.hypot(v.x - x, v.y - y) * 0.2;
+    if (sc > bs) { bs = sc; best = { x: v.x, y: v.y }; }
+  }
+  return best;
 }
 
 /** The largest cluster of an army: soldiers within 16 tiles of its densest member's neighbourhood. */
@@ -765,6 +1005,17 @@ function localOdds(g: Game, pid: number, x: number, y: number, ours: Unit[]): nu
   return theirs > 0 ? mine / theirs : 99;
 }
 
+/**
+ * No Town Center standing or going up, not enough to pay for one, hardly any soldiers, and an
+ * enemy with a real army: the kingdom cannot come back. (Conquest and sandbox games only.)
+ */
+export function hopeless(g: Game, c: Base & { army: Unit[] }): boolean {
+  const s = g.s;
+  if (s.settings.mode === 'battlefield' || (c.B.townCenter ?? []).length) return false;
+  if (c.army.length > 2 || (c.vils.length >= 1 && g.canAfford(c.p, BUILDINGS.townCenter.cost))) return false;
+  return s.players.some((q) => q.alive && q.id !== c.p.id && g.hostile(c.p.id, q.id) && s.units.filter((u) => u.owner === q.id && !u.dead && UNITS[u.type].military).length >= FINISH_ARMY);
+}
+
 function think(g: Game, p: Player, st: AIState, d: DifficultyCfg, pers: PersonalityCfg) {
   const base = collect(g, p);
   const { vils, pending, home, tc } = base;
@@ -782,6 +1033,8 @@ function think(g: Game, p: Player, st: AIState, d: DifficultyCfg, pers: Personal
   p.retreatX = rf.x; p.retreatY = rf.y;
 
   if (!tc) {
+    // nothing left to rebuild with and no army to fight on: give up rather than hide in the woods
+    if (hopeless(g, c)) { log(st, g, 'surrenders'); eliminate(g, p, true); return; }
     // the last Town Center has fallen: rebuild if we still can
     if (vils.length && !pending.some((b) => b.type === 'townCenter')) build(g, c, 'townCenter', home.x, home.y, 0, 14, vils.slice(0, 5));
     for (const b of pending) if (b.type === 'townCenter') for (const v of vils) if (!v.order) give(g, v, { t: 'build', id: b.id });

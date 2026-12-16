@@ -63,37 +63,93 @@ export function give(g: Game, u: Unit, o: Order, queue = false) {
 
 const live = (g: Game, ids: number[]) => ids.map((id) => g.units.get(id)).filter((u): u is Unit => !!u && !u.dead && !u.inside);
 
-/** Offsets for each unit of a group in the chosen formation, facing (dx,dy). */
-export function formationSlots(n: number, f: Formation, dx: number, dy: number): { x: number; y: number }[] {
+/**
+ * Rank of a unit type in a formation, front to back: melee infantry, cavalry, ranged, support
+ * (monks and anyone unarmed), siege.
+ */
+export function formationRole(type: string): number {
+  const c = UNITS[type];
+  if (c.cls === 'siege') return 4;
+  if (c.cls === 'monk' || !c.military) return 3;
+  if (c.range > 0) return 2;
+  return c.cls === 'cavalry' ? 1 : 0;
+}
+
+/**
+ * Offsets for each unit of a group in the chosen formation, facing (dx,dy). With `roles` (one
+ * per unit, in the same order, ascending) every role starts a rank of its own, so melee stands in
+ * front, ranged behind and siege at the back instead of being mixed along a row.
+ */
+export function formationSlots(n: number, f: Formation, dx: number, dy: number, roles?: number[]): { x: number; y: number }[] {
   const sp = f === 'spread' ? 2.2 : 0.95;
   const cols = f === 'line' ? Math.min(n, Math.max(4, Math.ceil(n / 2))) : f === 'column' ? Math.min(n, 3) : Math.ceil(Math.sqrt(n));
   const d = Math.hypot(dx, dy) || 1;
   const fx = dx / d, fy = dy / d, px = -fy, py = fx;
-  const rows = Math.ceil(n / cols);
+  // split into ranks: full rows, and a new row wherever the role changes
+  const rowOf: number[] = [], colOf: number[] = [], rowLen: number[] = [];
+  let r = 0, c = 0;
+  for (let i = 0; i < n; i++) {
+    if (i > 0 && (c >= cols || (roles && roles[i] !== roles[i - 1]))) { r++; c = 0; }
+    rowOf.push(r); colOf.push(c); rowLen[r] = ++c;
+  }
+  const rows = r + 1;
   const out: { x: number; y: number }[] = [];
   for (let i = 0; i < n; i++) {
-    const r = (i / cols) | 0, c = i % cols;
-    const inRow = r === rows - 1 ? n - r * cols : cols;
-    const side = (c - (inRow - 1) / 2) * sp, back = (r - (rows - 1) / 2) * sp;
+    const side = (colOf[i] - (rowLen[rowOf[i]] - 1) / 2) * sp, back = (rowOf[i] - (rows - 1) / 2) * sp;
     out.push({ x: px * side - fx * back, y: py * side - fy * back });
   }
   return out;
 }
 
-export function orderMove(g: Game, ids: number[], x: number, y: number, queue = false, attack = false, formation: Formation = 'box') {
+/** Share of a group that sets its marching pace: the group moves as fast as its slowest unit among the fastest three quarters. */
+export const PACE_SHARE = 0.75;
+
+/**
+ * Move a group. Units take formation slots around (x,y) facing the way they travel, in ranks by
+ * role. An attack-move (`attack`) also keeps the group together on the march: nobody walks
+ * faster than the main body's pace (see PACE_SHARE), units that start further back go faster to
+ * catch up, and units slower than the main body (a lone ram) follow at their own speed rather
+ * than holding everyone back. A plain move lets everyone walk at full speed. `pace` = false turns
+ * the shared pace off for an attack-move too.
+ */
+export function orderMove(g: Game, ids: number[], x: number, y: number, queue = false, attack = false, formation: Formation = 'box', pace = attack) {
   const us = live(g, ids);
   if (!us.length) return;
   x = Math.max(0.5, Math.min(W - 0.5, x)); y = Math.max(0.5, Math.min(H - 0.5, y));
   let cx = 0, cy = 0;
   for (const u of us) { cx += u.x; cy += u.y; }
   cx /= us.length; cy /= us.length;
-  // melee to the front, ranged and support behind
-  us.sort((a, b) => UNITS[a.type].range - UNITS[b.type].range || unitRadius(b.type) - unitRadius(a.type));
-  const slots = formationSlots(us.length, formation, x - cx, y - cy);
-  us.forEach((u, i) => {
+  // melee to the front, ranged and support behind, siege at the back
+  us.sort((a, b) => formationRole(a.type) - formationRole(b.type) || UNITS[a.type].range - UNITS[b.type].range || unitRadius(b.type) - unitRadius(a.type) || a.id - b.id);
+  const slots = formationSlots(us.length, formation, x - cx, y - cy, us.map((u) => formationRole(u.type)));
+  const face = Math.abs(x - cx) > 0.5 ? (x > cx ? 1 : -1) : 0;
+  const pts = us.map((u, i) => {
     let sx = x + slots[i].x, sy = y + slots[i].y;
+    if (us.length > 1 && !g.canStand(sx, sy, u.owner)) { const f = g.nearestFree(sx, sy, u.owner, 2); if (f) { sx = f.x; sy = f.y; } }
     if (us.length === 1 || !g.canStand(sx, sy, u.owner)) { sx = x; sy = y; }
-    give(g, u, { t: attack ? 'amove' : 'move', x: sx, y: sy, gx: x, gy: y }, queue);
+    return { sx, sy };
+  });
+  const caps = pace && us.length > 1 ? groupPace(g, us, pts) : null;
+  us.forEach((u, i) => {
+    const { sx, sy } = pts[i];
+    const o: Order = attack ? { t: 'amove', x: sx, y: sy, gx: x, gy: y } : { t: 'move', x: sx, y: sy, gx: x, gy: y };
+    if (face) o.face = face;
+    if (caps && caps[i] > 0 && o.t === 'amove') o.pace = caps[i];
+    give(g, u, o, queue);
+  });
+}
+
+/** Each unit's speed limit for marching together (0 = none). See orderMove. */
+export function groupPace(g: Game, us: Unit[], pts: { sx: number; sy: number }[]): number[] {
+  const speed = us.map((u) => unitStats(g, u).speed);
+  const sorted = speed.slice().sort((a, b) => b - a);
+  const pace = sorted[Math.max(0, Math.ceil(sorted.length * PACE_SHARE) - 1)];
+  const dist = us.map((u, i) => Math.hypot(pts[i].sx - u.x, pts[i].sy - u.y));
+  const ref = dist.slice().sort((a, b) => a - b)[dist.length >> 1];
+  return us.map((_, i) => {
+    // further back than most: hurry to arrive with the main body
+    const cap = ref > 1 ? Math.max(pace, (pace * dist[i]) / ref) : pace;
+    return cap < speed[i] - 1e-6 ? cap : 0;
   });
 }
 

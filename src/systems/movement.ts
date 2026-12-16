@@ -42,7 +42,8 @@ export function approach(g: Game, u: Unit, x0: number, y0: number, x1: number, y
     if (fx >= 0 && g.canStand(fx, fy, u.owner)) {
       if (p.length === 0) p.push(fx, fy);
       else if (Math.abs(p[p.length - 2] - fx) < 1.6 && Math.abs(p[p.length - 1] - fy) < 1.6) { p[p.length - 2] = fx; p[p.length - 1] = fy; }
-    }
+      else toSlot(g, u, p, fx, fy);
+    } else if (fx < 0 && u.type === 'villager') spreadPath(g, u, p);
     u.path = p; u.pi = 0; u.gk = key; u.stuck = 0; u.solo = false;
   }
   const p = u.path;
@@ -67,6 +68,62 @@ export function approach(g: Game, u: Unit, x0: number, y0: number, x1: number, y
     return false;
   }
   return u.pi >= p.length;
+}
+
+/**
+ * A group shares one path to the centre of its destination; each member's own formation slot
+ * replaces the end of it. The unit leaves the shared path at the earliest of its last few
+ * waypoints from which the slot is in a straight, clear line, so the group opens out into its
+ * ranks on the way in instead of walking to the centre and being pushed apart there. A slot
+ * hidden behind an obstacle keeps the old behaviour (the unit stops at the centre).
+ */
+function toSlot(g: Game, u: Unit, p: number[], fx: number, fy: number) {
+  let cut = -1;
+  for (let i = p.length - 2, k = 0; i >= 0 && k < 3; i -= 2, k++) {
+    if (!g.paths.lineClear(p[i], p[i + 1], fx, fy, u.owner)) break;
+    cut = i;
+  }
+  if (cut < 0) return;
+  // the last leg is short enough to go straight from where the unit stands
+  if (cut === 0 && Math.abs(p[0] - u.x) + Math.abs(p[1] - u.y) < 12 && g.paths.lineClear(u.x, u.y, fx, fy, u.owner)) { p.length = 0; p.push(fx, fy); return; }
+  p.length = cut + 2;
+  p.push(fx, fy);
+}
+
+/** Largest sideways offset of a walking villager's lane, in tiles. */
+export const WALK_SPREAD = 0.42;
+/**
+ * Villagers walking the same way share one path and would tread it in single file. Each one
+ * walks its own lane a little to the side (fixed per villager, from its id): every waypoint but
+ * the last moves sideways, and a long straight leg gets an extra waypoint in its middle, off to
+ * the same side. The last waypoint stays exact, so arrival is judged as before, and any point
+ * whose lane is blocked keeps to the shared path.
+ */
+export function spreadPath(g: Game, u: Unit, p: number[]) {
+  if (!p.length) return;
+  const lane = ((((u.id * 2654435761) >>> 0) % 1000) / 999 - 0.5) * 2 * WALK_SPREAD;
+  const clear = (x0: number, y0: number, x1: number, y1: number) => g.paths.lineClear(x0, y0, x1, y1, u.owner);
+  const out: number[] = [];
+  let ax = u.x, ay = u.y;
+  // (x,y) moved across the direction (dx,dy), if it can be walked to from the last point and on to (bx,by)
+  const off = (x: number, y: number, dx: number, dy: number, bx: number, by: number): boolean => {
+    const d = Math.hypot(dx, dy);
+    if (d < 1e-3) return false;
+    const ox = x - (dy / d) * lane, oy = y + (dx / d) * lane;
+    if (!g.canStand(ox, oy, u.owner) || !clear(ax, ay, ox, oy) || !clear(ox, oy, bx, by)) return false;
+    out.push(ox, oy); ax = ox; ay = oy;
+    return true;
+  };
+  for (let i = 0; i < p.length; i += 2) {
+    const x = p[i], y = p[i + 1];
+    const lx = x - ax, ly = y - ay;
+    if (Math.abs(lx) + Math.abs(ly) > 7) off(ax + lx * 0.5, ay + ly * 0.5, lx, ly, x, y);
+    if (i === p.length - 2) { out.push(x, y); break; }
+    const nx = p[i + 2], ny = p[i + 3];
+    if (!off(x, y, nx - ax, ny - ay, nx, ny)) { out.push(x, y); ax = x; ay = y; }
+  }
+  p.length = 0;
+  for (const v of out) p.push(v);
 }
 
 /** Move towards a (possibly moving) point: straight when the line is clear, otherwise by path. */
