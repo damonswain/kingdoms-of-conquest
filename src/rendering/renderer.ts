@@ -13,10 +13,12 @@ import { UNITS, unitRadius } from '../config/units';
 import { BUILDINGS } from '../config/buildings';
 import { RANK_COLORS, RANK_NAMES } from '../config/veterans';
 import { unitStats, buildingMaxHp } from '../entities/stats';
-import { unitStrip, unitGeom, workFrame, windupTime, WALK0, WALKN, buildingSprite, buildingShadow, buildingMeta, constructionSprite, forgetBuildingAge, nodeSprite, treeSprite, shrubSprite, groundPlant, carrySprite, shadowBlob, shade, btop, shadowPad, TREE_W, TREE_H, TREE_FOOT } from './sprites';
+import { unitStrip, unitGeom, workFrame, windupTime, WALK0, WALKN, buildingSprite, buildingShadow, buildingMeta, constructionSprite, ruinSprite, forgetBuildingAge, nodeSprite, treeSprite, shrubSprite, groundPlant, carrySprite, shadowBlob, shade, btop, shadowPad, TREE_W, TREE_H, TREE_FOOT } from './sprites';
 import { hash2 } from '../core/rng';
 
 export const TILE = 32;
+/** How long the ruin of a fallen building lies on the ground (game seconds). */
+const RUIN_LIFE = 150;
 /** Which work strip a villager's tool plays, and its moment of impact (the frame the simple setting shows). */
 const WORK_STRIP: Record<string, string> = { hatchet: 'w:chop', pick: 'w:mine', hoe: 'w:hoe', hammer: 'w:build', basket: 'w:pick' };
 const WORK_HIT: Record<string, number> = { 'w:chop': 2, 'w:mine': 2, 'w:hoe': 1, 'w:build': 1, 'w:pick': 1 };
@@ -121,6 +123,8 @@ export class Renderer {
   private fogA = new Float32Array(N);
   private fogB = new Float32Array(N);
   private fx: Fx[] = [];
+  /** Buildings that have fallen: their ruins lie on the ground for a while (game seconds). */
+  private ruins: { type: string; civ: string; age: number; variant: string; x: number; y: number; t: number }[] = [];
   private parts: Particle[] = [];
   /** Arrows in flight last frame, so one that lands can leave a shaft stuck in the ground. */
   private flying = new Map<Projectile, { gen: number; x: number; y: number; a: number }>();
@@ -172,13 +176,17 @@ export class Renderer {
     this.gfx = { shadows: u.shadows, envAnim: u.envAnim, particles: u.particles, terrainDetail: u.terrainDetail, unitAnim: u.unitAnim, fogSmooth: u.fogSmooth, vetFx: u.vetFx };
   }
   setView(vw: number, vh: number, dpr: number) { this.vw = vw; this.vh = vh; this.dpr = dpr; }
-  reset() { this.near.clear(); this.far.clear(); this.farDirty.clear(); this.bsig.fill(0); this.bsigAt = -1; this.wornKey = -1; this.worn.fill(0); this.pending = null; this.fogVer = -1; this.fx = []; this.parts = []; this.flying.clear(); this.alerts = []; this.miniBaseAt = -1e9; this.fresh = true; }
+  reset() { this.near.clear(); this.far.clear(); this.farDirty.clear(); this.bsig.fill(0); this.bsigAt = -1; this.wornKey = -1; this.worn.fill(0); this.pending = null; this.fogVer = -1; this.fx = []; this.ruins = []; this.parts = []; this.flying.clear(); this.alerts = []; this.miniBaseAt = -1e9; this.fresh = true; }
 
   addEvent(e: GEvent, now: number, g?: Game) {
     if (e.t === 'fx') {
       const color = e.owner !== undefined && e.owner >= 0 && g ? g.s.players[e.owner]?.color : '#888888';
       this.fx.push({ kind: e.kind, x: e.x, y: e.y, t: now, rank: e.rank, utype: e.utype, color, face: e.face });
       if (this.fx.length > 400) this.fx.splice(0, 100);
+      if (e.kind === 'rubble' && e.btype && g && BUILDINGS[e.btype] && !BUILDINGS[e.btype].wall && !BUILDINGS[e.btype].walkable) {
+        const c = BUILDINGS[e.btype], pl = g.s.players[e.owner ?? 0], x = Math.round(e.x - c.w / 2), y = Math.round(e.y - c.h / 2);
+        if (pl) { this.ruins.push({ type: e.btype, civ: pl.civ, age: pl.age, variant: e.btype === 'house' ? this.houseVariant(g, x, y) : '', x, y, t: g.s.time }); if (this.ruins.length > 40) this.ruins.shift(); }
+      }
       if (!this.gfx.particles) return;
       if (e.kind === 'rubble') this.burst(e.x, e.y, 26, ['#8a7f70', '#6b6258', '#b8a888', '#5a4326'], 3.4, 1.4);
       else if (e.kind === 'impact') this.burst(e.x, e.y, 12, ['#b8a888', '#8a7f70', '#6b6258'], 2.4, 0.8);
@@ -865,6 +873,18 @@ export class Renderer {
     }
     list.sort((a, b) => a.y - b.y);
     this.drawn = list.length;
+    // ruins of fallen buildings lie on the ground for a while, until something is built over them
+    for (let i = this.ruins.length - 1; i >= 0; i--) {
+      const r = this.ruins[i], c = BUILDINGS[r.type], age = s.time - r.t;
+      let built = false;
+      for (let dy = 0; dy < c.h && !built; dy++) for (let dx = 0; dx < c.w; dx++) if (g.tileB[(r.y + dy) * W + r.x + dx]) { built = true; break; }
+      if (age > RUIN_LIFE || built) { this.ruins.splice(i, 1); continue; }
+      if (r.x + c.w < vx0 - 1 || r.x > vx1 + 1 || r.y + c.h < vy0 - 2 || r.y > vy1 + 4 || !exp[r.y * W + r.x]) continue;
+      const bt = btop(r.type);
+      ctx.globalAlpha = Math.min(1, (RUIN_LIFE - age) / 20);
+      ctx.drawImage(ruinSprite(r.type, r.civ, r.age, r.variant), sx(r.x), sy(r.y) - bt * k, c.w * ts, (c.h * TILE + bt) * k);
+      ctx.globalAlpha = 1;
+    }
     // cast shadows go down first, so a building's shadow lies on the ground and never on its neighbour
     if (gfx.shadows && ts >= 13) {
       ctx.globalAlpha = 0.3;
@@ -1124,13 +1144,23 @@ export class Renderer {
             ctx.beginPath(); ctx.arc(dx + mx * k + Math.sin(p * 5 + i + b.id) * 3 * k + p * 5 * k, dy + my * k - p * 24 * k, (2.2 + p * 5.5) * k, 0, 6.3); ctx.fill();
           }
         }
-        // heavy damage: fire and black smoke
+        // damage: fires burning on the roofs and wall tops of the drawing itself, smoke drifting downwind
         if (dmg > 0 && gfx.particles) {
-          for (let q = 0; q < (dmg === 2 ? 3 : 1); q++) {
-            const fx = sx(b.x + 0.5 + ((q * 0.37 + 0.2) % 1) * Math.max(0.2, b.w - 1)), fy = sy(b.y + 0.3 + q * 0.5);
-            const fl = 0.75 + 0.25 * Math.sin(now * 14 + q * 2 + b.id);
-            for (let i = 0; i < 3; i++) { const p = (now * 0.4 + i / 3 + q * 0.2) % 1; ctx.fillStyle = `rgba(40,36,34,${(1 - p) * 0.4})`; ctx.beginPath(); ctx.arc(fx + p * ts * 0.4, fy - ts * (0.3 + p * 1.3), ts * (0.14 + p * 0.3), 0, 6.3); ctx.fill(); }
-            if (dmg === 2 || q === 0) { ctx.fillStyle = '#ff7a1a'; ctx.beginPath(); ctx.ellipse(fx, fy, ts * 0.16 * fl, ts * 0.3 * fl, 0, 0, 6.3); ctx.fill(); ctx.fillStyle = '#ffd34a'; ctx.beginPath(); ctx.ellipse(fx, fy + ts * 0.06, ts * 0.08, ts * 0.16 * fl, 0, 0, 6.3); ctx.fill(); }
+          const spots = meta.fire ?? [];
+          const nf = Math.min(spots.length, dmg === 2 ? 3 : 1);
+          for (let q = 0; q < nf; q++) {
+            const [mx, my] = spots[(q * 2 + (b.id % 2)) % spots.length], fx = dx + mx * k, fy = dy + my * k, big = dmg === 2 ? 1.15 : 0.85;
+            for (let i = 0; i < 5; i++) {
+              const p = (now * 0.3 + i / 5 + q * 0.17 + (b.id % 5) * 0.07) % 1, fade = Math.min(1, p * 8) * (1 - p);
+              ctx.fillStyle = `rgba(38,34,32,${(fade * 0.5).toFixed(3)})`;
+              ctx.beginPath(); ctx.arc(fx + p * ts * 1.2 + Math.sin(p * 5 + i + q) * ts * 0.07, fy - ts * 0.35 - p * ts * 1.7, ts * (0.1 + p * 0.36), 0, 6.3); ctx.fill();
+            }
+            ctx.fillStyle = 'rgba(255,140,40,0.2)'; ctx.beginPath(); ctx.ellipse(fx, fy - ts * 0.08, ts * 0.3 * big, ts * 0.16 * big, 0, 0, 6.3); ctx.fill();
+            for (let i = 0; i < 3; i++) {
+              const ph = now * (9 + i * 3.3) + i * 2.1 + b.id + q * 1.7, fh = ts * (0.3 + 0.08 * Math.sin(ph)) * big * (i === 1 ? 1.2 : 0.85), wx = (i - 1) * ts * 0.09 * big + Math.sin(ph * 0.7) * ts * 0.02;
+              ctx.fillStyle = '#ff7a1a'; ctx.beginPath(); ctx.ellipse(fx + wx, fy - fh * 0.45, ts * 0.075 * big, fh * 0.5, Math.sin(ph) * 0.12, 0, 6.3); ctx.fill();
+              ctx.fillStyle = '#ffd34a'; ctx.beginPath(); ctx.ellipse(fx + wx, fy - fh * 0.3, ts * 0.035 * big, fh * 0.28, 0, 0, 6.3); ctx.fill();
+            }
           }
         }
       }

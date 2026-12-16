@@ -26,7 +26,7 @@ export function btop(type: string): number { return TOPS[type] ?? BTOP; }
  * curtain seen from above (`v`, running back from y to y - d). Construction sites and fires read these.
  */
 export interface PlanPart { x: number; y: number; w: number; d: number; h: number; kind: 'wood' | 'stone'; roof?: RoofShape; r?: number; round?: number; v?: boolean; up?: boolean }
-export interface BuildingMeta { flags: [number, number, number][]; smoke: [number, number][]; mill: [number, number, number] | null; bell?: [number, number]; plan?: PlanPart[] }
+export interface BuildingMeta { flags: [number, number, number][]; smoke: [number, number][]; mill: [number, number, number] | null; bell?: [number, number]; plan?: PlanPart[]; /** where fires take hold on a damaged building: on its roofs and wall tops, largest masses first */ fire?: [number, number][] }
 export interface Painter { x: Ctx; g: Ctx; civ: CivCfg; color: string; meta: BuildingMeta; W: number; H: number; base: number; age: number; top: number; /** set while drawing a mass that stands on another (turrets, an upper stage) */ up?: boolean }
 
 
@@ -1237,7 +1237,7 @@ function groundOf(q: PlanPart): number[] {
   return [...pp(q, 0, 0, 0), ...pp(q, q.w, 0, 0), ...pp(q, q.w, q.d, 0), ...pp(q, 0, q.d, 0)];
 }
 /** Trace the walls of a part up to height z (front face and right-hand side, and the gable when `gable`). */
-function wallsOf(x: Ctx, q: PlanPart, z: number, gable = false, withTop = false) {
+export function wallsOf(x: Ctx, q: PlanPart, z: number, gable = false, withTop = false) {
   if (q.round) { x.rect(q.x, q.y - z, q.w, z + 1); return; }
   if (q.v) { x.rect(q.x, q.y - q.d - z, q.w, q.d + z); return; }
   const f = [...pp(q, 0, 0, 0), ...pp(q, q.w, 0, 0), ...pp(q, q.w, 0, z), ...pp(q, 0, 0, z)];
@@ -1366,4 +1366,64 @@ export function constructionSite(x: Ctx, full: HTMLCanvasElement, plan: PlanPart
   // scaffolding against the walls that are still going up
   for (const q of parts) if (q.kind === 'stone' || q.h > 18 || stage === 1) scaffold(x, q, stage === 1 ? q.h * (q.kind === 'stone' ? 0.42 : 1) : q.h, seed);
   stores(x, W * 0.55, base + 1.5, stone && stage === 1, seed + 1);
+}
+
+// ------------------------------------------------------------------------------------ fire and ruin
+/** Points on the roofs (halfway up a lit slope) and wall tops of a building where fire takes hold, largest masses first. */
+export function fireSpots(plan: PlanPart[]): [number, number][] {
+  const out: { a: number; p: [number, number] }[] = [];
+  for (const q of plan) {
+    if (q.v) continue;
+    const a = q.w * q.h + (q.r ?? 0) * q.w;
+    if (q.round) { out.push({ a, p: [q.x + q.w * 0.42, q.y - q.h * 0.9] }); continue; }
+    if (q.roof && q.r) {
+      const r = q.r, h = q.h;
+      const at: [number, number, number][] = q.roof === 'gx' ? [[q.w * 0.3, q.d * 0.25, h + r * 0.5], [q.w * 0.72, q.d * 0.25, h + r * 0.5]]
+        : q.roof === 'gd' ? [[q.w * 0.25, q.d * 0.3, h + r * 0.5], [q.w * 0.25, q.d * 0.75, h + r * 0.5]]
+        : q.roof === 'shed' ? [[q.w * 0.35, q.d * 0.5, h + r * 0.5], [q.w * 0.7, q.d * 0.5, h + r * 0.5]]
+        : [[q.w * 0.5, q.d * 0.22, h + r * 0.45]];
+      at.forEach((v, i) => out.push({ a: a - i, p: pp(q, v[0], v[1], v[2]) }));
+    } else out.push({ a, p: pp(q, q.w * 0.5, 1, q.h * 0.92) });
+  }
+  return out.sort((m, n) => n.a - m.a).map((o) => o.p);
+}
+/**
+ * What is left after a building falls: blackened stumps of its walls with broken tops, fallen
+ * stones and charred beams across its plan, on scorched ground.
+ */
+export function ruin(x: Ctx, full: HTMLCanvasElement, plan: PlanPart[], W: number, H: number, top: number, seed: number) {
+  const parts = plan.filter((q) => !q.up);
+  // scorched ground, fading out inside the plot so it has no edge
+  const R = Math.min(W, H) * 0.48, g = x.createRadialGradient(W / 2, top + H * 0.5, 0, W / 2, top + H * 0.5, R);
+  g.addColorStop(0, 'rgba(28,22,16,0.55)'); g.addColorStop(0.65, 'rgba(40,30,20,0.3)'); g.addColorStop(1, 'rgba(40,30,20,0)');
+  x.save(); x.translate(W / 2, top + H * 0.5); x.scale(W / Math.min(W, H), H / Math.min(W, H)); x.translate(-W / 2, -(top + H * 0.5)); x.fillStyle = g; x.fillRect(W / 2 - R, top + H * 0.5 - R, R * 2, R * 2); x.restore();
+  // wall stumps, broken off at uneven heights
+  for (const q of parts) {
+    const z = q.h * (q.kind === 'stone' ? 0.3 + hash(seed, q.x) * 0.2 : 0.22);
+    x.save(); x.beginPath(); wallsOf(x, q, z); x.clip();
+    x.drawImage(full, 0, 0, W, H + top);
+    x.fillStyle = 'rgba(24,18,12,0.5)'; x.fillRect(0, 0, W, H + top);
+    x.restore();
+    // a ragged top: notches knocked out of the cut line
+    if (!q.round && !q.v) for (let i = 0; i < q.w / 3; i++) { const [px, py] = pp(q, i * 3 + hash(i, seed) * 2, 0, z); x.fillStyle = hash(seed + i, 5) > 0.5 ? '#6e6a62' : '#4a443c'; x.fillRect(px, py - hash(i, seed + 1) * 2.5, 2.6, 2.6); }
+  }
+  // the charred posts of timber walls still standing at the corners and along the front
+  for (const q of parts) {
+    if (q.kind !== 'wood' || q.round || q.v) continue;
+    const n = Math.max(2, Math.round(q.w / 9));
+    for (let i = 0; i <= n; i++) { if (hash(seed + i, q.w) < 0.35) continue; const [px, py] = pp(q, (q.w * i) / n, 0, 0), hh = q.h * (0.35 + hash(i, seed) * 0.45); line(x, px, py, px + (hash(i, 3) - 0.5) * 2, py - hh, '#2a1d12', 1.5); x.fillStyle = 'rgba(255,120,40,0.35)'; x.fillRect(px - 0.6, py - hh, 1.2, 1); }
+    for (const d of [q.d * 0.5, q.d]) { const [px, py] = pp(q, q.w, d, 0), hh = q.h * (0.3 + hash(seed, d) * 0.4); line(x, px, py, px, py - hh, '#24180f', 1.4); }
+  }
+  // fallen stones and charred beams over the plan
+  for (const q of parts) {
+    const n = Math.round((q.w + q.d) / 3);
+    for (let i = 0; i < n; i++) {
+      const [px, py] = q.round ? [q.x + hash(i, seed) * q.w, q.y - hash(seed, i) * q.round * 0.5] : pp(q, hash(i, seed + 3) * q.w, hash(seed + 3, i) * q.d, 0);
+      const t = hash(i, seed + 9);
+      if (t > 0.72) line(x, px - 4, py + 0.5, px + 4, py - 2.5 - t * 2, t > 0.86 ? '#2a1d12' : '#3b2a1a', 1.4);
+      else { const col = q.kind === 'stone' ? (t > 0.36 ? '#8c877d' : '#a39e93') : t > 0.36 ? '#5a4632' : '#4a3a2a'; x.fillStyle = col; x.fillRect(px, py - 2, 2.6 + t * 2, 2); x.fillStyle = 'rgba(255,255,255,0.12)'; x.fillRect(px, py - 2, 2.6 + t * 2, 0.5); }
+    }
+  }
+  // ash
+  for (let i = 0; i < W * H * 0.012; i++) { x.fillStyle = hash(i, seed + 21) > 0.5 ? 'rgba(200,196,186,0.35)' : 'rgba(20,16,12,0.4)'; x.fillRect(4 + hash(i, 22) * (W - 8), top + 4 + hash(22, i) * (H - 8), 1.3, 0.8); }
 }

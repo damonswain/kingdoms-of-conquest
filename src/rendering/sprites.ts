@@ -10,7 +10,7 @@ import { CIVS } from '../config/civilizations';
 import { RANK_COLORS } from '../config/veterans';
 
 import { type Ctx, S, canvas, shade, mix, line, circ, ell, rrect, poly, hash, masonry } from './materials';
-import { BTOP, btop, drawBuilding, constructionSite, type BuildingMeta } from './buildingArt';
+import { BTOP, btop, drawBuilding, constructionSite, fireSpots, ruin, type BuildingMeta } from './buildingArt';
 
 export { shade, BTOP, btop };
 export type { BuildingMeta };
@@ -778,6 +778,7 @@ function paint(type: string, civId: string, color: string, variant: string, age:
   const [body, x] = canvas(w, h + BTOP);
   const meta: BuildingMeta = { flags: [], smoke: [], mill: null, plan: [] };
   drawBuilding({ x, g, civ: CIVS[civId] ?? CIVS.english, color, meta, W: w, H: h, base, age, top: BTOP }, type, variant);
+  meta.fire = fireSpots(meta.plan ?? []);
   // the cast shadow: the structure's silhouette laid over to the right along the ground
   const pad = shadowPad(type);
   const [shadow, sx] = canvas(w + pad, h + BTOP, 1);
@@ -821,16 +822,24 @@ export function buildingSprite(type: string, civId: string, color: string, damag
     const [d, x] = canvas(W, H);
     x.drawImage(src, 0, 0, W, H);
     if (!BUILDINGS[type].walkable) {
+      // soot and cracks where the fires are, clipped to the building's own shape; when nearly
+      // ruined, roofs broken open to the charred rafters
+      const spots = buildingMeta(type, civId, age, variant).fire ?? [];
       x.globalCompositeOperation = 'source-atop';
-      const n = damage === 1 ? 5 : 11;
-      for (let i = 0; i < n; i++) {
-        const px = hash(i, type.length) * W, py = BTOP * 0.5 + hash(type.length, i + 3) * (H - BTOP * 0.5), r = 4 + hash(i, 7) * (damage === 1 ? 6 : 10);
-        const g = x.createRadialGradient(px, py, 0, px, py, r); g.addColorStop(0, `rgba(20,14,10,${damage === 1 ? 0.55 : 0.8})`); g.addColorStop(1, 'rgba(20,14,10,0)');
-        x.fillStyle = g; x.fillRect(px - r, py - r, r * 2, r * 2);
+      const n = damage === 1 ? Math.min(2, spots.length) : spots.length;
+      for (let i = 0; i < n + (damage === 1 ? 3 : 8); i++) {
+        const [px, py] = i < n ? spots[i] : [hash(i, type.length) * W, BTOP * 0.5 + hash(type.length, i + 3) * (H - BTOP * 0.5)];
+        const r = (i < n ? 7 : 4) + hash(i, 7) * (damage === 1 ? 5 : 9);
+        const g = x.createRadialGradient(px, py, 0, px, py - r * 0.3, r); g.addColorStop(0, `rgba(20,14,10,${damage === 1 ? 0.6 : 0.85})`); g.addColorStop(1, 'rgba(20,14,10,0)');
+        x.fillStyle = g; x.fillRect(px - r, py - r * 1.4, r * 2, r * 2.4);
         x.strokeStyle = 'rgba(15,10,8,0.7)'; x.lineWidth = 0.8; x.beginPath(); x.moveTo(px, py);
         let cx = px, cy = py; for (let k = 0; k < 4; k++) { cx += (hash(i * 7 + k, 1) - 0.5) * 9; cy += hash(k, i * 5 + 2) * 6; x.lineTo(cx, cy); } x.stroke();
       }
-      if (damage === 2) { x.globalCompositeOperation = 'destination-out'; for (let i = 0; i < 4; i++) { const px = 8 + hash(i, 31) * (W - 16), py = BTOP * 0.4 + hash(41, i) * H * 0.35; x.beginPath(); x.ellipse(px, py, 3 + hash(i, 2) * 4, 2 + hash(2, i) * 3, hash(i, i), 0, 6.3); x.fill(); } }
+      if (damage === 2) for (let i = 0; i < Math.min(3, spots.length); i++) {
+        const [px, py] = spots[i], rw = 4 + hash(i, 2) * 3, rh = 2.6 + hash(2, i) * 2;
+        x.fillStyle = 'rgba(22,14,8,0.92)'; x.beginPath(); x.ellipse(px, py, rw, rh, hash(i, i) - 0.5, 0, 6.3); x.fill();
+        for (let k = -1; k <= 1; k++) line(x, px + k * 2.6 - 1.5, py + rh * 0.8, px + k * 2.6 + 1.5, py - rh * 0.8, '#3b2a1a', 0.9);
+      }
     }
     c = d;
   }
@@ -845,7 +854,7 @@ export function forgetBuildingAge(civId: string, age: number): number {
   let n = 0;
   for (const k of [...cache.keys()]) {
     const f = k.split('|');
-    if ((f[0] === 'b' || f[0] === 'bs' || f[0] === 'c') && f[2] === civId && f[f.length - 1] === String(age) && !(f[0] === 'b' && BUILDINGS[f[1]]?.walkable)) { cache.delete(k); n++; }
+    if ((f[0] === 'b' || f[0] === 'bs' || f[0] === 'c' || f[0] === 'r') && f[2] === civId && f[f.length - 1] === String(age) && !(f[0] === 'b' && BUILDINGS[f[1]]?.walkable)) { cache.delete(k); n++; }
   }
   for (const k of [...metas.keys()]) { const f = k.split('|'); if (f[1] === civId && f[3] === String(age)) metas.delete(k); }
   return n;
@@ -858,6 +867,17 @@ export function buildingMeta(type: string, civId: string, age = 2, variant = '')
   return m;
 }
 
+/** What is left of a building after it falls (same frame as its sprite). */
+export function ruinSprite(type: string, civId: string, age = 2, variant = ''): HTMLCanvasElement {
+  const key = `r|${type}|${civId}|${variant}|${age}`;
+  let c = cache.get(key);
+  if (c) return c;
+  const cfg = BUILDINGS[type], BTOP = btop(type), W = cfg.w * 32, H = cfg.h * 32;
+  const [cv, x] = canvas(W, H + BTOP);
+  ruin(x, buildingSprite(type, civId, '#777777', 0, variant, age), buildingMeta(type, civId, age, variant).plan ?? [], W, H, BTOP, type.length * 13 + W);
+  cache.set(key, cv);
+  return cv;
+}
 /** Construction stages: 0 marked-out foundation · 1 frame and scaffolding · 2 walls up, roof going on. */
 export function constructionSprite(type: string, civId: string, color: string, stage: number, age = 2, variant = ''): HTMLCanvasElement {
   const key = `c|${type}|${civId}|${color}|${stage}|${variant}|${age}`;
