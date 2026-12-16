@@ -71,13 +71,44 @@ export function releaseAll(g: Game, b: Building, healedOnly = false) {
   }
 }
 
+/** Give a villager called in by a bell back the work it left (the memo is dropped). */
+export function resumeFromBell(u: Unit) {
+  const m = u.bell;
+  if (!m) return;
+  u.bell = undefined;
+  u.order = m.order; u.queue = m.queue; u.path = null; u.gk = -1; u.target = 0; u.fail = 0;
+  if (!m.ovr) u.ovr = false; // hand a managed villager straight back to its advisor
+}
+
+/**
+ * Send everyone a Town Center's bell called in back to work: those inside any building come
+ * out, those still on the way turn round. `tc` may already be destroyed. Returns how many.
+ */
+export function bellRelease(g: Game, tc: Building): number {
+  let n = 0;
+  for (const u of g.s.units) {
+    const m = u.bell;
+    if (!m || m.tc !== tc.id || u.owner !== tc.owner || u.dead) continue;
+    if (u.inside) { const b = u.inside === tc.id ? tc : g.buildings.get(u.inside); if (b) releaseUnit(g, b, u, false); }
+    u.bell = m;
+    resumeFromBell(u);
+    n++;
+  }
+  if (n) g.rebuildGrid();
+  return n;
+}
+
 /** Force everyone out (building destroyed, alliance ended, ...). */
 export function ejectAll(g: Game, b: Building, destroyed: boolean) {
   const dmg = destroyed ? g.s.settings.healing.destructionDamage : 0;
+  // a destroyed Town Center: everyone its bell called in goes back to work, wherever they are
+  if (destroyed && b.type === 'townCenter') bellRelease(g, b);
   for (const id of b.garrison.slice()) {
     const u = g.units.get(id);
     if (!u) continue;
+    const m = u.bell;
     releaseUnit(g, b, u, false);
+    if (m && destroyed) { u.bell = m; resumeFromBell(u); } // sheltering here from another bell: back to work too
     if (dmg > 0) u.hp = Math.max(1, u.hp - unitStats(g, u).maxHp * dmg);
   }
   b.garrison = [];

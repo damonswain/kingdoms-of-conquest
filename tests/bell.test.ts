@@ -9,7 +9,8 @@ import { canPlace } from '../src/entities/factory';
 import { buildingAttack, garrisonCapacity } from '../src/entities/stats';
 import { arrowCount, buildingArrows, volleyInfo, volleyCapable, garrisonVillagers } from '../src/combat/volley';
 import { enterGarrison, releaseUnit } from '../src/healing/garrison';
-import { ringBell, allClear, orderMove } from '../src/core/commands';
+import { ringBell, ringBellInfo, allClear, orderMove } from '../src/core/commands';
+import { distRect } from '../src/core/game';
 import { applyTech } from '../src/systems/buildings';
 import { serialize, deserialize } from '../src/save/serialize';
 import { staffStrongholds } from '../src/ai/ai';
@@ -260,7 +261,7 @@ describe('the bell action', () => {
     expect(a.check(app as unknown as App)).toBe('');
     a.run(app as unknown as App, 1);
     expect(tc.bell).toBe(true);
-    expect(app.notes[0]).toMatch(/bell rings: \d+ villagers run for the Town Center/);
+    expect(app.notes[0]).toMatch(/bell rings: \d+ villagers run for shelter/);
     run(g, 25);
     a.run(app as unknown as App, 1);
     expect(tc.bell).toBeUndefined();
@@ -275,5 +276,79 @@ describe('the bell action', () => {
     expect(tc.bell).toBe(true);
     tc.progress = 0.5;
     expect(a.check(app as unknown as App)).toMatch(/finished Town Center/);
+  });
+});
+
+describe('bell edge cases', () => {
+  function secondTC(g: Game): Building {
+    const p = g.human;
+    for (let r = 30; r < 90; r++) for (const [dx, dy] of [[r, 0], [0, r], [-r, 0], [0, -r]]) if (canPlace(g, 'townCenter', p.startX + dx, p.startY + dy, 0)) return fort(g, 'townCenter', 0, p.startX + dx, p.startY + dy);
+    throw new Error('no site');
+  }
+  function fakeApp(g: Game) {
+    const notes: string[] = [];
+    return { game: g, sel: [] as number[], notes, selBuildings(): Building[] { return this.sel.map((id) => g.buildings.get(id)).filter((b): b is Building => !!b && b.owner === 0); }, note(m: string) { notes.push(m); } };
+  }
+  it('a villager on its way into a Town Center that falls goes back to work, and a later bell elsewhere can clear it', async () => {
+    const { destroyBuilding } = await import('../src/combat/combat');
+    const g = testGame(); const tc = townCenter(g); const tc2 = secondTC(g);
+    const vs = villagers(g).filter((u) => distRect(u.x, u.y, tc) <= 20);
+    for (const u of vs) orderMove(g, [u.id], u.x + 1, u.y);
+    const orders = new Map(vs.map((u) => [u.id, JSON.stringify(u.order)]));
+    ringBell(g, tc); g.tick();
+    destroyBuilding(g, tc);
+    g.tick();
+    for (const u of vs) { expect(u.bell).toBeUndefined(); expect(JSON.stringify(u.order)).toBe(orders.get(u.id)); }
+    // the second Town Center calls them over a long way, and its all clear lets them all out
+    g.s.settings.garrison.bellRadius = 200;
+    const n = ringBell(g, tc2);
+    expect(n).toBeGreaterThan(0);
+    run(g, 30);
+    expect(allClear(g, tc2)).toBe(n);
+    expect(villagers(g).filter((u) => u.inside)).toHaveLength(0);
+  });
+  it('villagers inside a Town Center that is destroyed return to their work', async () => {
+    const { destroyBuilding } = await import('../src/combat/combat');
+    const g = testGame(); const tc = townCenter(g);
+    setSystem(g, 'eco', true); run(g, 40);
+    const vs = villagers(g);
+    const jobs = new Map(vs.map((u) => [u.id, u.order?.t]));
+    ringBell(g, tc); run(g, 30);
+    expect(vs.every((u) => u.inside === tc.id)).toBe(true);
+    destroyBuilding(g, tc);
+    for (const u of vs) { expect(u.inside).toBe(0); expect(u.bell).toBeUndefined(); expect(u.order?.t).toBe(jobs.get(u.id)); }
+    expect(vs.filter((u) => u.order).length).toBeGreaterThanOrEqual(4);
+  });
+  it('a Town Center with no room is not marked rung, and says so', () => {
+    const g = testGame(); const tc = townCenter(g);
+    fill(g, tc, 'swordsman', garrisonCapacity(g, tc));
+    const r = ringBellInfo(g, tc);
+    expect(r.called).toBe(0); expect(r.near).toBeGreaterThan(0); expect(r.noRoom).toBe(r.near);
+    expect(tc.bell).toBeUndefined();
+    const app = fakeApp(g); app.sel = [tc.id];
+    ACTION_MAP.get('tc.bell')!.run(app as unknown as App, 1);
+    expect(tc.bell).toBeUndefined();
+    expect(app.notes[0]).toMatch(/No room/);
+  });
+  it('says how many could not fit', () => {
+    const g = testGame(); const tc = townCenter(g);
+    fill(g, tc, 'swordsman', garrisonCapacity(g, tc) - 2);
+    const near = villagers(g).length;
+    const app = fakeApp(g); app.sel = [tc.id];
+    ACTION_MAP.get('tc.bell')!.run(app as unknown as App, 1);
+    expect(tc.bell).toBe(true);
+    expect(app.notes[0]).toContain(`No room for ${near - 2} more`);
+  });
+  it('with nothing selected, the bell action sounds the all clear at every rung Town Center', () => {
+    const g = testGame(); const tc = townCenter(g); const tc2 = secondTC(g);
+    crowd(g, tc2, 6, 5);
+    expect(ringBell(g, tc)).toBeGreaterThan(0);
+    expect(ringBell(g, tc2)).toBeGreaterThan(0);
+    g.alarm = { x: tc.x, y: tc.y, t: g.s.time, by: 1 };
+    run(g, 25);
+    const app = fakeApp(g);
+    ACTION_MAP.get('tc.bell')!.run(app as unknown as App, 1);
+    expect(tc.bell).toBeUndefined(); expect(tc2.bell).toBeUndefined();
+    expect(villagers(g).filter((u) => u.inside)).toHaveLength(0);
   });
 });

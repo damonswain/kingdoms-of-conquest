@@ -221,12 +221,14 @@ def({ id: 'queue.repeat', name: 'Toggle repeat production', desc: 'Keep producin
 def({ id: 'queue.cancelLast', name: 'Cancel the last queued item', group: 'Unit production', ctx: BLD,
   check: (app) => (app.selBuildings().some((b) => b.queue.length) ? '' : 'Nothing is queued here.'),
   run: (app) => { const g = G(app); const b = app.selBuildings().filter((x) => x.queue.length).sort((x, y) => y.queue.length - x.queue.length)[0]; cmd.cancelQueue(g, b, b.queue.length - 1); } });
-/** The Town Centers a bell command applies to: the selected ones, else the one nearest the last alarm (or the first). */
+/** The Town Centers a bell command applies to: the selected ones, else every rung one (for the all clear), else the one nearest the last alarm (or the first). */
 function bellTowers(app: App): Building[] {
   const g = G(app);
   const sel = app.selBuildings().filter((b) => b.type === 'townCenter' && b.progress >= 1);
   if (sel.length) return sel;
   const all = g.s.buildings.filter((b) => b.owner === 0 && b.type === 'townCenter' && b.progress >= 1);
+  const rung = all.filter((b) => b.bell);
+  if (rung.length) return rung;
   if (all.length < 2 || !g.alarm) return all.slice(0, 1);
   const a = g.alarm;
   return [all.slice().sort((p, q) => Math.hypot(p.x - a.x, p.y - a.y) - Math.hypot(q.x - a.x, q.y - a.y))[0]];
@@ -236,7 +238,14 @@ def({ id: 'tc.bell', name: 'Ring the town bell / sound the all clear', desc: 'Ne
   run: (app) => {
     const g = G(app), tcs = bellTowers(app);
     if (tcs.some((b) => b.bell)) { let n = 0; for (const b of tcs) if (b.bell) n += cmd.allClear(g, b); app.note(n ? `All clear: ${n} villager${n === 1 ? '' : 's'} return${n === 1 ? 's' : ''} to work.` : 'All clear.', 'good'); }
-    else { let n = 0; for (const b of tcs) n += cmd.ringBell(g, b); app.note(n ? `The bell rings: ${n} villager${n === 1 ? '' : 's'} run${n === 1 ? 's' : ''} for the Town Center.` : 'The bell rings, but no villagers are near.', n ? 'info' : 'bad'); }
+    else {
+      let n = 0, near = 0, full = 0;
+      for (const b of tcs) { const r = cmd.ringBellInfo(g, b); n += r.called; near += r.near; full += r.noRoom; }
+      const vs = (k: number) => `${k} villager${k === 1 ? '' : 's'}`;
+      if (!near) app.note('No villagers are near enough to answer the bell.', 'bad');
+      else if (!n) app.note(`No room: the Town Center and the strongholds near it are full (${vs(near)} could not shelter).`, 'bad');
+      else app.note(`The bell rings: ${vs(n)} run${n === 1 ? 's' : ''} for shelter.${full ? ` No room for ${full} more.` : ''}`, full ? 'bad' : 'info');
+    }
   } });
 def({ id: 'age.advance', name: 'Advance to the next age', group: 'Unit production', ctx: ['townCenter', 'global'], keys: { townCenter: 'G' }, icon: '⇧',
   check: (app) => {
@@ -322,6 +331,9 @@ def({ id: 'cam.selection', name: 'Center camera on selected units', group: 'Came
   run: (app) => { const g = G(app); const u = app.selUnits()[0]; if (u) app.centerOn(u.x, u.y); else { const b = g.buildings.get(app.sel[0]); if (b) app.centerOn(b.x + b.w / 2, b.y + b.h / 2); } } });
 def({ id: 'cam.townCenter', name: 'Center camera on Town Center', group: 'Camera and interface', ctx: CAM, keys: { camera: 'Home' },
   run: (app) => { const b = G(app).s.buildings.find((x) => x.owner === 0 && x.type === 'townCenter'); if (b) app.centerOn(b.x + b.w / 2, b.y + b.h / 2); else app.note('You have no Town Center.', 'info'); } });
+def({ id: 'cam.lastAttack', name: 'Jump to the last attack', desc: 'Centre the camera where your units or buildings were last attacked.', group: 'Camera and interface', ctx: CAM, keys: { camera: 'J' },
+  check: (app) => (G(app).alarm ? '' : 'You have not been attacked yet.'),
+  run: (app) => { const a = G(app).alarm; if (!a) return; app.centerOn(a.x, a.y); const ago = Math.round(G(app).s.time - a.t); app.note(`Last attack${G(app).s.players[a.by] ? ` by ${G(app).s.players[a.by].name}` : ''}, ${ago < 5 ? 'just now' : `${ago} s ago`}.`, 'info'); } });
 def({ id: 'cam.zoomIn', name: 'Zoom in', group: 'Camera and interface', ctx: CAM, keys: { camera: ']' }, run: (app) => app.zoomBy(1.2) });
 def({ id: 'cam.zoomOut', name: 'Zoom out', group: 'Camera and interface', ctx: CAM, keys: { camera: '[' }, run: (app) => app.zoomBy(1 / 1.2) });
 def({ id: 'ui.toggleHud', name: 'Toggle HUD', desc: 'Hide or show the bottom panels.', group: 'Camera and interface', ctx: CAM, keys: { camera: 'Tab' }, minimal: true, run: (app) => app.toggleHud() });

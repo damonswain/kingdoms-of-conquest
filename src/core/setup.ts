@@ -90,7 +90,7 @@ export function createGame(settings: GameSettings, seed = (Math.random() * 2 ** 
     treeWood: new Float32Array(N), treeKind: new Uint8Array(N), treeRegrow: new Float32Array(N), stumps: [],
     explored: new Uint8Array(N), ai: players.map((p) => (p.isAI ? newAIState(n) : null)), fallen: [], trade: [],
     prices: { food: 100, wood: 100, stone: 130 }, regenT: { gold: 0, stone: 0, animals: 0, tick: 0 },
-    outcome: '', outcomeShown: false, nextAutosave: 300, groups: [], auto: defaultAuto(),
+    outcome: '', outcomeShown: false, nextAutosave: 300, groups: [], auto: defaultAuto(), visible: new Uint8Array(N), alarm: null,
   };
   for (let i = 0; i < N; i++) if (map.forest[i]) { state.treeKind[i] = 1; state.treeWood[i] = ECONOMY.treeWood; }
   const g = new Game(state);

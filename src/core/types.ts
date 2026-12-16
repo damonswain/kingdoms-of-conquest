@@ -90,6 +90,8 @@ export interface Unit {
   job?: string; // automation bookkeeping (front, heal, resp, ...)
   /** Building this archer was stationed in by an advisor or the AI to add arrows (id). */
   station?: number;
+  /** The work a villager left to build or repair, taken up again when that job is done (or dropped by any other order). */
+  resume?: Order;
   /** Called in by a town bell: which Town Center rang, and what to go back to at the all clear. */
   bell?: { tc: number; order: Order | null; queue: Order[]; ovr: boolean };
 }
@@ -256,6 +258,13 @@ export interface GameState {
   nextAutosave: number;
   groups: number[][];
   auto: AutoState;
+  /**
+   * The human player's visible tiles as of the last fog update (every 4 ticks). Saved so a
+   * loaded game sees exactly what the original saw; old saves recompute it on load.
+   */
+  visible?: Uint8Array;
+  /** Where and when the human player was last attacked, and by whom (the Defense advisor and campaign read it). */
+  alarm?: { x: number; y: number; t: number; by: number } | null;
 }
 
 export type GEvent =

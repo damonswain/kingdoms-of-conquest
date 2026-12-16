@@ -10,7 +10,8 @@ import { unitStats, isStronghold } from '../entities/stats';
 import { startRetreat } from '../healing/retreat';
 import { releaseUnit } from '../healing/garrison';
 import { soldierFree, type PCtx } from './context';
-import { STRATEGIES, type AutoState, type Strategy } from './state';
+import { STRATEGIES, emptySearch, type AutoState, type Strategy, type CampaignAuto } from './state';
+import { isWalkable } from '../maps/terrain';
 
 export const unitWorth = (g: Game, u: Unit) => {
   const c = UNITS[u.type];
@@ -78,8 +79,11 @@ function weight(s: Strategy, b: Building): number {
   }
 }
 
-/** The next thing to march on: the best-scoring building of the target that the player has seen. */
-export function pickObjective(g: Game, s: Strategy, tp: Player, cx: number, cy: number): { id: number; x: number; y: number; name: string } {
+/**
+ * The next thing to march on: the best-scoring building of the target that the player has seen,
+ * else any of their people in view, else their homeland (`search` is then true: nothing is known).
+ */
+export function pickObjective(g: Game, s: Strategy, tp: Player, cx: number, cy: number): { id: number; x: number; y: number; name: string; search?: boolean } {
   const fog = g.s.settings.fog && !g.s.settings.dev.revealed;
   let best: Building | null = null, bs = 1e9;
   const guards = s === 'harass' ? g.s.buildings.filter((b) => b.owner === tp.id && (DEFENSIVE.includes(b.type) || b.type === 'townCenter') && (!fog || b.seen & 1)) : [];
@@ -98,8 +102,88 @@ export function pickObjective(g: Game, s: Strategy, tp: Player, cx: number, cy: 
     if (d < nd) { nd = d; near = u; }
   }
   if (near) return { id: 0, x: near.x, y: near.y, name: 'enemy forces' };
-  return { id: 0, x: tp.startX, y: tp.startY, name: 'their homeland' };
+  return { id: 0, x: tp.startX, y: tp.startY, name: 'their homeland', search: true };
 }
+
+// ------------------------------------------------------------------ searching
+/** Side of a search cell, in tiles. */
+export const SEARCH_CELL = 16;
+const SG = Math.ceil(W / SEARCH_CELL);
+/** A cell walked through this recently is not searched again. */
+const RESWEEP = 300;
+/** A group that has not reached its cell in this long gives it up (it may be out of reach). */
+const GIVE_UP = 90;
+
+/** Remember where the target was last seen (newest first, a few places far enough apart). */
+export function noteSighting(C: CampaignAuto, x: number, y: number) {
+  const S = (C.search ??= emptySearch());
+  S.seen = [{ x, y }, ...S.seen.filter((p) => Math.hypot(p.x - x, p.y - y) > SEARCH_CELL)].slice(0, 4);
+}
+
+/** Land cells sampled on a 4×4 grid: how much of the cell is walkable land and how much is unexplored. */
+function cellInfo(g: Game, c: number): { land: number; unexplored: number; visible: number; x: number; y: number } {
+  const cx = (c % SG) * SEARCH_CELL, cy = ((c / SG) | 0) * SEARCH_CELL;
+  let land = 0, unexplored = 0, visible = 0, sx = 0, sy = 0;
+  const fog = g.s.settings.fog && !g.s.settings.dev.revealed;
+  for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) {
+    const x = cx + 2 + i * 4, y = cy + 2 + j * 4, k = y * W + x;
+    if (x >= W || y >= W || !isWalkable(g.map.terrain[k])) continue;
+    land++; sx += x; sy += y;
+    if (fog && !g.s.explored[k]) unexplored++;
+    if (!fog || g.visible[k]) visible++;
+  }
+  return { land, unexplored, visible, x: land ? sx / land + 0.5 : cx + SEARCH_CELL / 2, y: land ? sy / land + 0.5 : cy + SEARCH_CELL / 2 };
+}
+
+/**
+ * Nothing of the target is known any more: split the army into a few groups and sweep the map
+ * cell by cell — unexplored ground near their homeland and the places they were last seen
+ * first, then outwards. Only what the player can see is ever used. Returns the number of groups.
+ */
+export function searchFor(g: Game, C: CampaignAuto, tp: Player, front: Unit[]): number {
+  const S = (C.search ??= emptySearch());
+  const now = g.s.time;
+  if (S.swept.length !== SG * SG) S.swept = new Array(SG * SG).fill(0);
+  // cells the army is walking through count as searched
+  for (const u of front) { const c = ((u.y / SEARCH_CELL) | 0) * SG + ((u.x / SEARCH_CELL) | 0); if (c >= 0 && c < S.swept.length) S.swept[c] = now; }
+  const k = front.length >= 18 ? 3 : front.length >= 10 ? 2 : 1;
+  const groups: Unit[][] = [];
+  for (let i = 0; i < k; i++) groups.push([]);
+  front.slice().sort((a, b) => a.id - b.id).forEach((u, i) => groups[i % k].push(u));
+  S.cells.length = k; S.at.length = k;
+  const origins = [{ x: tp.startX, y: tp.startY }, ...S.seen];
+  for (let gi = 0; gi < k; gi++) {
+    const us = groups[gi];
+    let c = S.cells[gi] ?? -1;
+    const done = c < 0 || S.swept[c] >= (S.at[gi] ?? 0) + 1 || now - (S.at[gi] ?? 0) > GIVE_UP;
+    if (done) {
+      if (c >= 0) S.swept[c] = Math.max(S.swept[c], now); // reached or given up: either way not again soon
+      const cen = centroid(us);
+      const taken = S.cells.filter((x, j) => j !== gi && x >= 0);
+      let best = -1, bs = 1e9;
+      for (let cell = 0; cell < SG * SG; cell++) {
+        if (S.swept[cell] && now - S.swept[cell] < RESWEEP) continue;
+        const inf = cellInfo(g, cell);
+        if (inf.land < 3 || inf.visible >= inf.land) continue; // water, or in plain view already
+        if (taken.some((t) => { const o = cellInfo(g, t); return Math.hypot(o.x - inf.x, o.y - inf.y) < SEARCH_CELL * 2; })) continue;
+        const d0 = Math.min(...origins.map((o) => Math.hypot(o.x - inf.x, o.y - inf.y)));
+        const sc = d0 + 0.5 * Math.hypot(cen.x - inf.x, cen.y - inf.y) - 40 * (inf.unexplored / inf.land) + (S.swept[cell] ? 20 : 0);
+        if (sc < bs) { bs = sc; best = cell; }
+      }
+      if (best < 0) { // the whole map has been searched lately: start again
+        for (let cell = 0; cell < S.swept.length; cell++) S.swept[cell] = 0;
+        best = -1;
+      }
+      c = best; S.cells[gi] = c; S.at[gi] = now;
+    }
+    if (c < 0) continue;
+    const inf = cellInfo(g, c);
+    const to = g.nearestFree(inf.x, inf.y, 0, SEARCH_CELL / 2) ?? { x: inf.x, y: inf.y };
+    sendTo(g, us.filter((u) => !u.target && u.order?.t !== 'attack'), to.x, to.y, true);
+  }
+  return k;
+}
+export function endSearch(C: CampaignAuto) { const S = (C.search ??= emptySearch()); S.cells = []; S.at = []; }
 
 /** Strength of the target's forces the player can see around a point. */
 function enemyNear(g: Game, tp: Player, x: number, y: number, r: number): { worth: number; units: Unit[] } {
@@ -177,6 +261,7 @@ export function runCampaign(g: Game, c: PCtx) {
     const cen = centroid(us);
     const o = pickObjective(g, C.strategy, tp, cen.x, cen.y);
     C.objId = o.id; C.objX = o.x; C.objY = o.y;
+    C.search = { ...emptySearch(), seen: C.search?.seen ?? [] };
     C.phase = 'march';
     g.note(`Campaign: ${us.length} soldiers march on ${tp.name}.`, 'war', cen.x, cen.y);
   };
@@ -217,13 +302,19 @@ export function runCampaign(g: Game, c: PCtx) {
       }
       // is the objective still there?
       let ob = C.objId ? g.buildings.get(C.objId) : undefined;
-      if (C.objId && (!ob || ob.dead || ob.owner !== tp.id)) { ob = undefined; C.objId = 0; }
+      if (C.objId && (!ob || ob.dead || ob.owner !== tp.id)) { if (ob) noteSighting(C, ob.x + ob.w / 2, ob.y + ob.h / 2); ob = undefined; C.objId = 0; }
       const arrived = dist(cen, { x: C.objX, y: C.objY }) < 6;
-      if (!C.objId && (C.phase === 'attack' ? arrived || front.every((u) => !u.order && !u.target) : false)) {
+      let searching = false;
+      if (!C.objId && C.phase === 'attack') {
         const o = pickObjective(g, C.strategy, tp, cen.x, cen.y);
-        C.objId = o.id; C.objX = o.x; C.objY = o.y;
+        if (o.search && (arrived || front.every((u) => !u.order && !u.target) || C.search?.cells.length)) searching = true;
+        else if (!o.search) {
+          if (C.search?.cells.length) { endSearch(C); C.phase = 'march'; } // found them: regroup and march on it
+          if (o.id || arrived || front.every((u) => !u.order && !u.target) || C.phase === 'march') { C.objId = o.id; C.objX = o.x; C.objY = o.y; }
+        }
       }
       const en = enemyNear(g, tp, cen.x, cen.y, 16);
+      if (en.units.length) { const ec = centroid(en.units); noteSighting(C, ec.x, ec.y); }
       let ours = 0;
       for (const u of front) if (dist(u, cen) < 22) ours += unitWorth(g, u);
       const ratio = ours / (en.worth + 1);
@@ -245,6 +336,13 @@ export function runCampaign(g: Game, c: PCtx) {
         } else sendTo(g, front, C.objX, C.objY, true);
         if (dObj < 14 || front.some((u) => u.target)) C.phase = 'attack';
         st.text = `Marching on ${tp.name}`; st.objective = `${name} · ${front.length} soldiers`;
+        break;
+      }
+      // ---- nothing of theirs in sight: hunt for it ----
+      if (searching) {
+        const k = searchFor(g, C, tp, front);
+        st.text = 'Searching for the last of the enemy';
+        st.objective = `${name} · ${k > 1 ? `${k} search parties` : 'one search party'} · ${front.length} soldiers${healing ? ` · ${healing} healing` : ''}`;
         break;
       }
       // ---- fighting ----

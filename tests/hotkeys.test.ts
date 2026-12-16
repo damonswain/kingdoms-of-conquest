@@ -300,3 +300,22 @@ describe('shortcut behaviour', () => {
     app.act('game.slower'); app.act('game.slower'); expect(app.speed).toBe(0.5);
   });
 });
+
+describe('jump to the last attack', () => {
+  it('is an action with a free default key that centres the camera on g.alarm', () => {
+    const a = ACTION_MAP.get('cam.lastAttack')!;
+    const classic = builtinProfiles()['Classic RTS'];
+    expect(classic.camera.J).toBe('cam.lastAttack');
+    for (const c of KEY_CTXS) if (c.id !== 'camera') expect(classic[c.id].J, c.id).toBeUndefined();
+    const g = testGame();
+    const app = fakeApp(g);
+    let at: number[] = [];
+    (app as { centerOn: (x: number, y: number) => void }).centerOn = (x: number, y: number) => { at = [x, y]; };
+    expect(app.act('cam.lastAttack')).toMatch(/not been attacked/);
+    g.alarm = { x: 77, y: 88, t: g.s.time, by: 1 };
+    expect(a.check(asApp(app))).toBe('');
+    expect(app.act('cam.lastAttack')).toBe('');
+    expect(at).toEqual([77, 88]);
+    expect(app.notes.at(-1)).toMatch(/Last attack by .+, just now/);
+  });
+});

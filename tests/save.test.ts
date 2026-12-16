@@ -107,3 +107,19 @@ describe('custom game settings', () => {
     expect(s.aiResourceBonus).toBe(1);
   });
 });
+
+describe('settings problems', () => {
+  it('use readable labels and name the field at fault', async () => {
+    const { settingsProblems } = await import('../src/config/gameDefaults');
+    const s = defaultSettings();
+    s.gatherSpeed = 0; s.healing.rates.castle = 5; s.regen.trees = -1; s.veteran.hpMult[2] = 0;
+    const ps = settingsProblems(s);
+    expect(ps).toContainEqual({ msg: 'Gathering speed must be between 0.1 and 20.', path: 'gatherSpeed' });
+    expect(ps).toContainEqual({ msg: 'Castle healing rate must be between 0 and 1.', path: 'healing.rates.castle' });
+    expect(ps).toContainEqual({ msg: 'Tree regrowth must be between 0 and 50.', path: 'regen.trees' });
+    expect(ps).toContainEqual({ msg: 'Silver health multiplier must be between 0.1 and 100.', path: 'veteran.hpMult.2' });
+    expect(validateSettings(s)).toEqual(ps.map((p) => p.msg));
+    // no internal key names leak into the messages
+    for (const p of ps) expect(p.msg).not.toMatch(/[a-z][A-Z]/);
+  });
+});

@@ -3,7 +3,7 @@
 import type { App } from './app';
 import type { Game } from '../core/game';
 import { RES, type Res, type Unit } from '../core/types';
-import { defaultSettings, applyPreset, validateSettings, PRESETS, PLAYER_COLORS, type GameSettings } from '../config/gameDefaults';
+import { defaultSettings, applyPreset, settingsProblems, type SettingsProblem, PRESETS, PLAYER_COLORS, type GameSettings } from '../config/gameDefaults';
 import { CIVS, CIV_IDS } from '../config/civilizations';
 import { PERSONALITIES } from '../config/aiPersonalities';
 import { DIFFICULTIES } from '../config/aiDifficulty';
@@ -178,10 +178,29 @@ export class Menus {
       <div class="row end"><button data-a="defaults">Restore defaults</button><button data-a="back">Back</button><button class="primary" data-a="start">Start game</button></div>`, true, true);
   }
 
+  /** New game: list what is wrong in plain words, mark each field at fault, open its section and scroll to the first. */
+  private showProblems(errs: SettingsProblem[]) {
+    this.el.querySelectorAll('.badfield').forEach((x) => x.classList.remove('badfield'));
+    let first: HTMLElement | null = null;
+    for (const e of errs) {
+      if (!e.path) continue;
+      const m = /^p(\d+)\.(\w+)$/.exec(e.path);
+      const f = this.el.querySelector<HTMLElement>(m ? `[data-p="${m[1]}.${m[2]}"]` : `[data-s="${e.path}"]`);
+      if (!f) continue;
+      f.classList.add('badfield'); f.title = e.msg;
+      const det = f.closest('details'); if (det) det.open = true;
+      first ??= f;
+    }
+    $('nerr').innerHTML = errs.map((e) => esc(e.msg)).join('<br>');
+    (first ?? $('nerr')).scrollIntoView({ block: 'center', behavior: 'smooth' });
+    first?.focus({ preventScroll: true });
+  }
+
   private change(e: Event) {
     const t = e.target as HTMLInputElement | HTMLSelectElement;
     const ds = t.dataset;
     const d = this.draft;
+    t.classList.remove('badfield');
     if (this.kind === 'new') {
       if (ds.g === 'preset') this.draft = applyPreset(d, t.value);
       else if (ds.g === 'mode') d.mode = t.value as GameSettings['mode'];
@@ -237,8 +256,8 @@ export class Menus {
       case 'back': this.mainMenu(); break;
       case 'defaults': { const pl = this.draft.players; this.draft = defaultSettings(); this.draft.players = this.draft.players.slice(0, Math.max(1, pl.length)); this.newGame(); break; }
       case 'start': {
-        const errs = validateSettings(this.draft);
-        if (errs.length) { $('nerr').innerHTML = errs.map(esc).join('<br>'); break; }
+        const errs = settingsProblems(this.draft);
+        if (errs.length) { this.showProblems(errs); break; }
         app.startGame(createGame(this.draft));
         if (this.draft.devMode) app.hud.note('Developer mode is on — press ` to open the tools.', 'info');
         break;

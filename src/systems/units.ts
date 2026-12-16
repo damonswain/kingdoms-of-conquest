@@ -7,7 +7,7 @@ import { approach, goTo, moveDirect, separate } from './movement';
 import { acquire, distTo, getTarget, isUnit, strike, targetRadius, damageUnit } from '../combat/combat';
 import { doGather, doBuild, doRepair, doPlant, findNodeNear, gatherOrderFor } from '../resources/gathering';
 import { checkRetreat, startRetreat } from '../healing/retreat';
-import { enterGarrison, garrisonProblem } from '../healing/garrison';
+import { enterGarrison, garrisonProblem, resumeFromBell } from '../healing/garrison';
 
 export function updateUnits(g: Game, dt: number) {
   const units = g.s.units, tick = g.s.tick;
@@ -165,6 +165,8 @@ function updateUnit(g: Game, u: Unit, dt: number, tick: number) {
       const b = g.buildings.get(o.id);
       const prob = b ? garrisonProblem(g, u, b) : 'gone';
       if (prob || !b) {
+        // called in by a bell and the shelter is gone or full: back to the work it left
+        if (u.bell) { resumeFromBell(u); break; }
         if (u.retreating) { if (!startRetreat(g, u, o.id)) done(u); }
         else { if (u.owner === 0 && b) g.note(prob, 'bad', u.x, u.y); done(u); }
         break;
