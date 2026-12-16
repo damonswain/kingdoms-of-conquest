@@ -13,7 +13,7 @@ import { UNITS, unitRadius } from '../config/units';
 import { BUILDINGS } from '../config/buildings';
 import { RANK_COLORS, RANK_NAMES } from '../config/veterans';
 import { unitStats, buildingMaxHp } from '../entities/stats';
-import { unitStrip, unitGeom, workFrame, windupTime, WALK0, WALKN, buildingSprite, buildingShadow, buildingMeta, constructionSprite, forgetBuildingAge, nodeSprite, treeSprite, shrubSprite, groundPlant, carrySprite, shadowBlob, shade, BTOP, SHADOW_PAD, TREE_W, TREE_H, TREE_FOOT } from './sprites';
+import { unitStrip, unitGeom, workFrame, windupTime, WALK0, WALKN, buildingSprite, buildingShadow, buildingMeta, constructionSprite, forgetBuildingAge, nodeSprite, treeSprite, shrubSprite, groundPlant, carrySprite, shadowBlob, shade, BTOP, SHADOW_PAD, TREE_W, TREE_H, TREE_FOOT, unitStripLeft, unitStripShadowed } from './sprites';
 import { hash2 } from '../core/rng';
 
 export const TILE = 32;
@@ -62,6 +62,20 @@ function nz(x: number, y: number): number {
   const x0 = xi & 255, x1 = (xi + 1) & 255, y0 = (yi & 255) << 8, y1 = ((yi + 1) & 255) << 8;
   const a = NOISE[y0 | x0], b = NOISE[y0 | x1], c = NOISE[y1 | x0], d = NOISE[y1 | x1];
   return a + (b - a) * tx + (c - a) * ty + (a - b - c + d) * tx * ty;
+}
+// The terrain material pass samples five noise fields on the pixel grid. nz() is separable in
+// its lookups, so each field's column terms (cells and smoothed fraction) are worked out once
+// per chunk and its row terms once per row: the same numbers nz() computes, far fewer times.
+const NZ_F: [number, number, number][] = [[0.093, 0, 0], [0.093, 71.3, 13.7], [0.027, 40, 17], [0.011, 5, 9], [0.041, 200, 77]];
+const NZ_N = NZ_F.length;
+/** Fill axis terms for field f at pixel coordinates p0..p0+n-1: cell index (x0, x1 or y0<<8, y1<<8) and smoothed fraction. */
+function nzAxis(lo: Int32Array, hi: Int32Array, t: Float64Array, f: number, p0: number, n: number, off: number, shift: number) {
+  const k = NZ_F[f][0], o = NZ_F[f][1 + off], base = f * n;
+  for (let i = 0; i < n; i++) {
+    const v = (p0 + i) * k + o, vi = Math.floor(v);
+    let tv = v - vi; tv = tv * tv * (3 - 2 * tv);
+    lo[base + i] = (vi & 255) << shift; hi[base + i] = ((vi + 1) & 255) << shift; t[base + i] = tv;
+  }
 }
 const sstep = (a: number, b: number, v: number) => { const t = v <= a ? 0 : v >= b ? 1 : (v - a) / (b - a); return t * t * (3 - 2 * t); };
 /** Integer hash of a pixel position, 0..1. */
@@ -114,12 +128,19 @@ export class Renderer {
   private worn = new Float32Array(N);
   private wornKey = -1;
   /** A chunk whose material pass is done and waits in lowRes for its detail pass. */
-  private pending: { key: number; far: boolean; sig: number; stage: number } | null = null;
+  private pending: { key: number; far: boolean; sig: number; stage: number; touched: number } | null = null;
   private fog: HTMLCanvasElement;
   private fogCtx: CanvasRenderingContext2D;
   private fogVer = -1;
   private fogA = new Float32Array(N);
-  private fogB = new Float32Array(N);
+  private fogA0 = new Float32Array(N);
+  private fogH = [new Float32Array(N), new Float32Array(N), new Float32Array(N)];
+  private fogV = [new Float32Array(N), new Float32Array(N)];
+  private fogRows = new Uint8Array(H);
+  private fogPrimed = false;
+  private fogRV = new Uint8Array(N);
+  private fogRE = new Uint8Array(N);
+  private fogImg: ImageData | null = null;
   private fx: Fx[] = [];
   private parts: Particle[] = [];
   /** Arrows in flight last frame, so one that lands can leave a shaft stuck in the ground. */
@@ -149,6 +170,7 @@ export class Renderer {
   private mini: HTMLCanvasElement;
   private miniBase: HTMLCanvasElement;
   private miniBaseAt = -1e9;
+  private miniImg: ImageData | null = null;
   private vw = 800; private vh = 600; private dpr = 1;
   private gfx: GfxSettings = { shadows: true, envAnim: true, particles: true, terrainDetail: 2, unitAnim: 1, fogSmooth: true, vetFx: true };
   alerts: { x: number; y: number; t: number }[] = [];
@@ -207,10 +229,12 @@ export class Renderer {
   // seam. (They used to be upscaled by the browser with imageSmoothingQuality 'high', which
   // clamps at the canvas edge and resamples differently from one canvas to the next.)
   private lowRes = new Float32Array((BR + 2) * (BR + 2) * NC);
+  private nzCx0 = new Int32Array(NZ_N * (BR + 2)); private nzCx1 = new Int32Array(NZ_N * (BR + 2)); private nzCt = new Float64Array(NZ_N * (BR + 2));
+  private nzRy0 = new Int32Array(NZ_N * (BR + 2)); private nzRy1 = new Int32Array(NZ_N * (BR + 2)); private nzRt = new Float64Array(NZ_N * (BR + 2));
   /** Paint one chunk's ground into baseImg (CH*TILE px square) or baseFar (BR px square). */
   private genBase(g: Game, cx: number, cy: number, far: boolean): ImageData { this.material(g, cx, cy); return this.compose(cx, cy, far); }
   /** The material pass for one chunk, into lowRes. */
-  private material(g: Game, cx: number, cy: number) {
+  private material(g: Game, cx: number, cy: number, pyFrom = -1, pyTo = BR) {
     const { terrain, shade: sh, forest } = g.map, worn = this.worn;
     const x0 = cx * CH, y0 = cy * CH;
     const G = CH + 2 * GA;
@@ -231,12 +255,21 @@ export class Renderer {
       fwb[k] = s / 25; fdb[k] = d / 9;
     }
     const L = this.lowRes, LW = BR + 2;
-    for (let py = -1; py <= BR; py++) {
-      const v = y0 + (py + 0.5) / BP, gyp = y0 * BP + py;
+    const CX0 = this.nzCx0, CX1 = this.nzCx1, CT = this.nzCt, RY0 = this.nzRy0, RY1 = this.nzRy1, RT = this.nzRt;
+    for (let f = 0; f < NZ_N; f++) { nzAxis(CX0, CX1, CT, f, x0 * BP - 1, LW, 0, 0); nzAxis(RY0, RY1, RT, f, y0 * BP - 1, LW, 1, 8); }
+    const N = NOISE;
+    // one noise field at column c of the current row (same arithmetic as nz)
+    const at = (f: number, c: number, r: number) => {
+      const xc = f * LW + c, yr = f * LW + r, xa = CX0[xc], xb = CX1[xc], ya = RY0[yr], yb = RY1[yr], tx = CT[xc], ty = RT[yr];
+      const a = N[ya | xa], b = N[ya | xb], cc = N[yb | xa], d = N[yb | xb];
+      return a + (b - a) * tx + (cc - a) * ty + (a - b - cc + d) * tx * ty;
+    };
+    for (let py = pyFrom; py <= pyTo; py++) {
+      const v = y0 + (py + 0.5) / BP, ri = py + 1;
       for (let px = -1; px <= BR; px++) {
-        const u = x0 + (px + 0.5) / BP, gxp = x0 * BP + px;
-        const n1 = nz(gxp * 0.093, gyp * 0.093), n1b = nz(gxp * 0.093 + 71.3, gyp * 0.093 + 13.7);
-        const n2 = nz(gxp * 0.027 + 40, gyp * 0.027 + 17), n4 = nz(gxp * 0.011 + 5, gyp * 0.011 + 9);
+        const u = x0 + (px + 0.5) / BP, ci = px + 1;
+        const n1 = at(0, ci, ri), n1b = at(1, ci, ri);
+        const n2 = at(2, ci, ri), n4 = at(3, ci, ri);
         // warp the lookup so borders wander instead of following the tile grid
         const fx = u + (n1 - 0.5) * 0.7 + (n2 - 0.5) * 0.3 - 0.5 - (x0 - GA), fy = v + (n1b - 0.5) * 0.7 + (n4 - 0.5) * 0.3 - 0.5 - (y0 - GA);
         let ix = Math.floor(fx), iy = Math.floor(fy);
@@ -254,7 +287,7 @@ export class Renderer {
         const fv = (ff[k] * w00 + ff[k + 1] * w10 + ff[k + G] * w01 + ff[k + G + 1] * w11);
         if (fv > 0.05) {
           // the floor of the wood: dark moss under the trees, drifts of brown leaf litter
-          const q = Math.min(1, fv * 1.15) * 0.82, lit = sstep(0.45, 0.7, nz(gxp * 0.06 + 90, gyp * 0.06 + 31));
+          const q = Math.min(1, fv * 1.15) * 0.82, lit = sstep(0.45, 0.7, nz((x0 * BP + px) * 0.06 + 90, (y0 * BP + py) * 0.06 + 31));
           const fr = 50 + lit * 30 + (n1 - 0.5) * 10, fg = 66 + lit * 6 + (n1 - 0.5) * 10, fb = 36 + lit * 4;
           r += (fr - r) * q; gg += (fg - gg) * q; b += (fb - b) * q;
         }
@@ -275,7 +308,7 @@ export class Renderer {
         } else {
           // earth: roads, yards and paths, worn ground; a faint patch of bare soil here and there
           const dv = (fd[k] * w00 + fd[k + 1] * w10 + fd[k + G] * w01 + fd[k + G + 1] * w11), nv = (fn[k] * w00 + fn[k + 1] * w10 + fn[k + G] * w01 + fn[k + G + 1] * w11);
-          const bare = sstep(0.66, 0.8, nz(gxp * 0.041 + 200, gyp * 0.041 + 77) * 0.72 + n1 * 0.28) * (1 - Math.min(1, fv * 2)) * (1 - ks);
+          const bare = sstep(0.66, 0.8, at(4, ci, ri) * 0.72 + n1 * 0.28) * (1 - Math.min(1, fv * 2)) * (1 - ks);
           // the 3x3 road field is smoother than the tile mask, so road edges do not show the tile staircase
           dd = dv * 0.4 + Math.min(1, (fdb[k] * w00 + fdb[k + 1] * w10 + fdb[k + G] * w01 + fdb[k + G + 1] * w11) * 1.6) * 0.6 + nv * 0.82 + bare * 0.22 + (n1 - 0.5) * 0.2;
         }
@@ -321,9 +354,10 @@ export class Renderer {
     const rowE = this.rowE, rowW = this.rowW;
     for (let j = 0; j < LW; j++) { let me = 0, mw = 0; for (let i = 0, o = j * LW * NC; i < LW; i++, o += NC) { if (L[o + 6] > me) me = L[o + 6]; if (L[o + 10] > mw) mw = L[o + 10]; } rowE[j] = me > 0.15 ? 1 : 0; rowW[j] = mw > 0.24 ? 1 : 0; }
     const lerpRow = (base: number, row: number, q0: number, q1: number) => {
-      for (let X = 0; X < S; X++) {
-        const o0 = (row + i0[X]) * NC, tx = t0[X];
-        for (let q = q0; q < q1; q++) { const v0 = L[o0 + q]; HR[base + q * S + X] = v0 + (L[o0 + NC + q] - v0) * tx; }
+      // one channel at a time, so each output row is written straight through
+      for (let q = q0; q < q1; q++) {
+        const hb = base + q * S, rq = row * NC + q;
+        for (let X = 0; X < S; X++) { const o0 = rq + i0[X] * NC, v0 = L[o0]; HR[hb + X] = v0 + (L[o0 + NC] - v0) * t0[X]; }
       }
     };
     const widen = (sl: number, j: number) => {
@@ -333,24 +367,31 @@ export class Renderer {
       if (rowW[j] || rowW[Math.min(LW - 1, j + 1)] || rowW[Math.max(0, j - 1)]) lerpRow(base, row, 7, 10);
       slot[sl] = j;
     };
-    const s1 = S, s2 = 2 * S, s3 = 3 * S, s4 = 4 * S, s5 = 5 * S, s6 = 6 * S, s7 = 7 * S, s8 = 8 * S, s9 = 9 * S, s10 = 10 * S, s11 = 11 * S;
+    // At one output pixel per material pixel (the far level) every tap falls exactly on a
+    // material pixel (weights 1 and 0), so the rows need no widening: read the material pass
+    // directly, pixel-major. The blend below then returns those values unchanged.
+    const one = f === 1, HB = one ? L : HR, cs = one ? 1 : S, xs = one ? NC : 1;
+    const s1 = cs, s2 = 2 * cs, s3 = 3 * cs, s4 = 4 * cs, s5 = 5 * cs, s6 = 6 * cs, s7 = 7 * cs, s8 = 8 * cs, s9 = 9 * cs, s10 = 10 * cs, s11 = 11 * cs;
     const px32 = new Uint32Array(d.buffer, d.byteOffset, S * S);
     for (let Y = Math.max(0, yFrom), Y1 = Math.min(S, yTo); Y < Y1; Y++) {
       const iy = i0[Y], ty = t0[Y], uy = 1 - ty, grow = ((gY0 + Y) & (GS - 1)) * GS;
-      // slot of the row above (iy) and below (iy + 1)
-      let sa = slot[0] === iy ? 0 : slot[1] === iy ? 1 : -1;
-      if (sa < 0) { sa = slot[0] === iy + 1 ? 1 : 0; widen(sa, iy); }
-      const sb = 1 - sa;
-      if (slot[sb] !== iy + 1) widen(sb, iy + 1);
-      const pa = sa * NC * S, pb = sb * NC * S;
+      let pa: number, pb: number;
+      if (one) { pa = pb = (iy * LW + 1) * NC; } else {
+        // slot of the row above (iy) and below (iy + 1)
+        let sa = slot[0] === iy ? 0 : slot[1] === iy ? 1 : -1;
+        if (sa < 0) { sa = slot[0] === iy + 1 ? 1 : 0; widen(sa, iy); }
+        const sb = 1 - sa;
+        if (slot[sb] !== iy + 1) widen(sb, iy + 1);
+        pa = sa * NC * S; pb = sb * NC * S;
+      }
       for (let X = 0; X < S; X++) {
-        const A0 = pa + X, B0 = pb + X, gi = grow | ((gX0 + X) & (GS - 1));
+        const A0 = pa + X * xs, B0 = pb + X * xs, gi = grow | ((gX0 + X) & (GS - 1));
         const nn = GRAIN[gi] * (1 / 256), blade = BLADE[gi] * (1 / 256);
-        const dd = (HR[A0 + s6] * uy + HR[B0 + s6] * ty), wf = (HR[A0 + s10] * uy + HR[B0 + s10] * ty);
+        const dd = (HB[A0 + s6] * uy + HB[B0 + s6] * ty), wf = (HB[A0 + s10] * uy + HB[B0 + s10] * ty);
         // earth against grass: a ragged, crisp edge, a yellowed trodden fringe, grass blades and pebbles
         const kd = dd > 0.24 ? sstep(0.36, 0.56, dd + ((nn - 0.5) * 0.14 + (blade - 0.5) * 0.1) * amp) : 0;
-        let r = (HR[A0] * uy + HR[B0] * ty), gg = (HR[A0 + s1] * uy + HR[B0 + s1] * ty), bb = (HR[A0 + s2] * uy + HR[B0 + s2] * ty);
-        const sc = (HR[A0 + s11] * uy + HR[B0 + s11] * ty);
+        let r = (HB[A0] * uy + HB[B0] * ty), gg = (HB[A0 + s1] * uy + HB[B0 + s1] * ty), bb = (HB[A0 + s2] * uy + HB[B0 + s2] * ty);
+        const sc = (HB[A0 + s11] * uy + HB[B0 + s11] * ty);
         let ks = 0;
         if (sc > 0.3) {
           // sand with a crisp, wind-ragged edge, fine grain and the odd shell or pebble
@@ -363,7 +404,7 @@ export class Renderer {
         const gb = (blade - 0.5) * 16 * amp * (1 - kd) * (1 - ks);
         r += gb * 0.8; gg += gb; bb += gb * 0.5;
         if (kd > 0) {
-          let er = (HR[A0 + s3] * uy + HR[B0 + s3] * ty), eg = (HR[A0 + s4] * uy + HR[B0 + s4] * ty), eb = (HR[A0 + s5] * uy + HR[B0 + s5] * ty);
+          let er = (HB[A0 + s3] * uy + HB[B0 + s3] * ty), eg = (HB[A0 + s4] * uy + HB[B0 + s4] * ty), eb = (HB[A0 + s5] * uy + HB[B0 + s5] * ty);
           const peb = nn > 0.972 ? 26 : nn < 0.03 ? -20 : (nn - 0.5) * 9;
           er += peb * amp; eg += peb * amp; eb += peb * 0.85 * amp;
           r += (er - r) * kd; gg += (eg - gg) * kd; bb += (eb - bb) * kd;
@@ -374,7 +415,7 @@ export class Renderer {
           r *= 1 - wet; gg *= 1 - wet * 0.82; bb *= 1 - wet * 0.55;
           const aw = sstep(0.475, 0.505, wf + (nn - 0.5) * 0.025 * amp);
           if (aw > 0) {
-            let wr = (HR[A0 + s7] * uy + HR[B0 + s7] * ty), wg = (HR[A0 + s8] * uy + HR[B0 + s8] * ty), wb = (HR[A0 + s9] * uy + HR[B0 + s9] * ty);
+            let wr = (HB[A0 + s7] * uy + HB[B0 + s7] * ty), wg = (HB[A0 + s8] * uy + HB[B0 + s8] * ty), wb = (HB[A0 + s9] * uy + HB[B0 + s9] * ty);
             const foam = (1 - sstep(0.5, 0.6, wf + (blade - 0.5) * 0.05)) * (nn > 0.3 ? 0.62 : 0.3);
             wr += (214 - wr) * foam; wg += (228 - wg) * foam; wb += (224 - wb) * foam;
             const sp = (nn - 0.5) * 4 * amp; wr += sp; wg += sp; wb += sp;
@@ -634,21 +675,31 @@ export class Renderer {
     if (e && !stale) { e.used = this.frame; return e.c; }
     const fallback = () => { if (e) e.used = this.frame; return e ? e.c : null; };
     if (performance.now() > deadline) return fallback();
-    // When time is short painting is spread over three frames, each costing about what one
-    // whole chunk used to: the material pass, the top half of the detail pass, then the bottom
-    // half with the decor. Only one chunk is in progress at a time (they share the buffers).
+    // Painting is spread over several frames, in six steps of a few milliseconds each: the
+    // material pass in three bands of rows, the detail pass in three, the last with the decor.
+    // A step starts only if its usual cost fits in what is left of this frame's budget (the
+    // first step of a frame always may, so painting never stalls). Only one chunk is in
+    // progress at a time (they share the buffers).
     let p = this.pending;
     if (!p || p.key !== key || p.far !== far) {
-      this.material(g, cx, cy);
-      p = this.pending = { key, far, sig: this.bsig[key], stage: 1 };
-      if (performance.now() > deadline) return fallback();
+      // never throw away a chunk that is part way through and still wanted (worked on this frame or the last)
+      if (p && p.touched >= this.frame - 1) return fallback();
+      if (!this.fits(0, far, deadline)) return fallback();
+      p = this.pending = { key, far, sig: this.bsig[key], stage: 0, touched: this.frame };
     }
-    const half = (far ? BR : CH * TILE) / 2;
-    if (p.stage === 1) {
-      this.compose(cx, cy, far, 0, half);
-      p.stage = 2;
-      if (performance.now() > deadline) return fallback();
+    p.touched = this.frame;
+    const side = far ? BR : CH * TILE, band = (i: number, n: number) => Math.round((n * i) / 3);
+    while (p.stage < 5) {
+      if (!this.fits(p.stage, far, deadline)) return fallback();
+      const t = performance.now(), st = p.stage;
+      // material rows run from -1 to BR (the apron)
+      if (st < 3) this.material(g, cx, cy, band(st, BR + 2) - 1, band(st + 1, BR + 2) - 2);
+      else this.compose(cx, cy, far, band(st - 3, side), band(st - 2, side));
+      this.spent(st, far, t);
+      p.stage++;
     }
+    if (!this.fits(5, far, deadline)) return fallback();
+    const t3 = performance.now();
     const sig = p.sig;
     this.pending = null;
     if (!e) {
@@ -664,7 +715,7 @@ export class Renderer {
     }
     const x = e.c.getContext('2d')!;
     x.setTransform(1, 0, 0, 1, 0, 0);
-    x.putImageData(this.compose(cx, cy, far, half), 0, 0);
+    x.putImageData(this.compose(cx, cy, far, band(2, side)), 0, 0);
     if (far) x.scale(0.5, 0.5);
     this.decor(x, g, cx, cy, far);
     if (far) {
@@ -679,39 +730,110 @@ export class Renderer {
       }
       this.farDirty.delete(key);
     }
+    this.spent(5, far, t3);
     e.sig = sig;
     e.used = this.frame;
     return e.c;
+  }
+  /** The chunks on screen last frame, and which way the camera moved. */
+  private view = { cx0: 0, cy0: 0, cx1: -1, cy1: -1, far: false, camX: 0, camY: 0, vx: 0, vy: 0, ok: false };
+  /**
+   * Paint terrain chunks just off screen while the browser is idle, those the camera is moving
+   * towards first, so scrolling finds them ready. remaining() is the idle time left (ms).
+   */
+  paintAhead(g: Game, remaining: () => number) {
+    const v = this.view;
+    if (!v.ok) return;
+    const cache = v.far ? this.far : this.near, todo: [number, number, number][] = [];
+    const mx = (v.cx0 + v.cx1) / 2, my = (v.cy0 + v.cy1) / 2, sp = Math.hypot(v.vx, v.vy) || 1;
+    for (let cy = Math.max(0, v.cy0 - 1); cy <= Math.min(CHN - 1, v.cy1 + 1); cy++) for (let cx = Math.max(0, v.cx0 - 1); cx <= Math.min(CHN - 1, v.cx1 + 1); cx++) {
+      const key = cy * CHN + cx, e = cache.get(key);
+      if (e && e.sig === this.bsig[key] && !(v.far && this.farDirty.has(key))) continue;
+      const dx = cx - mx, dy = cy - my;
+      todo.push([cx, cy, (dx * v.vx + dy * v.vy) / sp - Math.hypot(dx, dy) * 0.5]); // ahead first, then nearest
+    }
+    todo.sort((a, b) => b[2] - a[2]);
+    // a chunk already in progress is finished first (the frame may have started it for the screen)
+    const p = this.pending;
+    if (p && p.far === v.far) todo.unshift([p.key % CHN, (p.key / CHN) | 0, 0]);
+    this.stepFrame = this.frame; // in idle time every step must fit what is left
+    for (const [cx, cy] of todo) {
+      if (remaining() < 3) return;
+      this.chunk(g, cx, cy, v.far, performance.now() + Math.min(remaining() - 1, 10));
+      if (this.pending) return; // ran out of time part way through
+    }
+    // then, a few at a time, the pictures of every building each player can put up, so the
+    // first sight of one (an enemy town coming out of the fog) does not stall a frame
+    while (this.warmQ.length && remaining() > 8) this.warmOne(g);
+  }
+  /** Usual cost of each painting step (ms, near then far), learned as chunks are painted. */
+  private stepMs = new Float64Array([3, 3, 3, 3.5, 3.5, 4.5, 3, 3, 3, 1, 1, 3]);
+  private stepFrame = -1;
+  private fits(stage: number, far: boolean, deadline: number) {
+    if (this.stepFrame !== this.frame) return performance.now() < deadline; // nothing done yet this frame
+    return performance.now() + this.stepMs[(far ? 6 : 0) + stage] <= deadline;
+  }
+  private spent(stage: number, far: boolean, t: number) {
+    const i = (far ? 6 : 0) + stage;
+    this.stepMs[i] += (performance.now() - t - this.stepMs[i]) * 0.2;
+    this.stepFrame = this.frame;
   }
 
   // ------------------------------------------------------------------ fog of war
   private updateFog(g: Game) {
     if (this.fogVer === g.fogVersion) return;
+    const full = this.fogVer === -1 || !this.fogPrimed;
     this.fogVer = g.fogVersion;
     const vis = g.visible, exp = g.s.explored;
-    const a = this.fogA, t = this.fogB;
     const UNSEEN = 1, SHROUD = 0.44;
-    if (!this.gfx.fogSmooth) { for (let i = 0; i < N; i++) a[i] = vis[i] ? 0 : exp[i] ? SHROUD : UNSEEN; }
+    const img = this.fogImg ??= this.fogCtx.createImageData(W, H), d = img.data;
+    const m = this.fogRows, a = this.fogA;
+    if (!this.gfx.fogSmooth) { for (let i = 0; i < N; i++) a[i] = vis[i] ? 0 : exp[i] ? SHROUD : UNSEEN; m.fill(1); this.fogPrimed = false; }
     else {
-      // push the edge one tile outwards first so that nothing currently visible is dimmed, then soften it
-      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-        const i = y * W + x;
-        let v = vis[i], e = exp[i];
-        if (!v || !e) {
-          const x0 = x > 0 ? -1 : 0, x1 = x < W - 1 ? 1 : 0, y0 = y > 0 ? -1 : 0, y1 = y < H - 1 ? 1 : 0;
-          for (let dy = y0; dy <= y1 && !(v && e); dy++) for (let dx = x0; dx <= x1; dx++) { const j = i + dy * W + dx; if (vis[j]) v = 1; if (exp[j]) e = 1; }
-        }
-        a[i] = v ? 0 : e ? SHROUD : UNSEEN;
+      // Push the edge one tile outwards first so that nothing currently visible is dimmed (a 3x3
+      // maximum, done as a row pass and a column pass), then soften it with three [1 2 1] blurs
+      // across and down. Every stage keeps its own buffer, so only the rows whose input changed
+      // since the last update are worked out again; the others still hold the same numbers.
+      const rv = this.fogRV, re = this.fogRE, a0 = this.fogA0;
+      for (let y = 0; y < H; y++) {
+        const r = y * W;
+        rv[r] = (vis[r] | vis[r + 1]) ? 1 : 0; re[r] = (exp[r] | exp[r + 1]) ? 1 : 0;
+        for (let x = 1; x < W - 1; x++) { const i = r + x; rv[i] = (vis[i - 1] | vis[i] | vis[i + 1]) ? 1 : 0; re[i] = (exp[i - 1] | exp[i] | exp[i + 1]) ? 1 : 0; }
+        const l = r + W - 1; rv[l] = (vis[l - 1] | vis[l]) ? 1 : 0; re[l] = (exp[l - 1] | exp[l]) ? 1 : 0;
       }
+      for (let y = 0; y < H; y++) {
+        const r = y * W, up = y > 0 ? -W : 0, dn = y < H - 1 ? W : 0;
+        let ch = full ? 1 : 0;
+        for (let x = 0; x < W; x++) { const i = r + x, v = (rv[i + up] | rv[i] | rv[i + dn]) ? 0 : (re[i + up] | re[i] | re[i + dn]) ? SHROUD : UNSEEN; if (a0[i] !== v) { a0[i] = v; ch = 1; } }
+        m[y] = ch;
+      }
+      const grow = () => { let prev = 0; for (let y = 0; y < H; y++) { const c = m[y]; m[y] = prev | c | (y < H - 1 ? m[y + 1] : 0); prev = c; } };
       for (let pass = 0; pass < 3; pass++) {
-        for (let y = 0; y < H; y++) { const r = y * W; for (let x = 0; x < W; x++) { const l = x > 0 ? a[r + x - 1] : a[r + x], rr = x < W - 1 ? a[r + x + 1] : a[r + x]; t[r + x] = (l + a[r + x] * 2 + rr) * 0.25; } }
-        for (let y = 0; y < H; y++) { const r = y * W; for (let x = 0; x < W; x++) { const u = y > 0 ? t[r + x - W] : t[r + x], d2 = y < H - 1 ? t[r + x + W] : t[r + x]; a[r + x] = (u + t[r + x] * 2 + d2) * 0.25; } }
+        const src = pass ? this.fogV[pass - 1] : a0, t = this.fogH[pass], out = pass === 2 ? a : this.fogV[pass];
+        for (let y = 0; y < H; y++) {
+          if (!m[y]) continue;
+          const r = y * W, e = r + W - 1;
+          t[r] = (src[r] + src[r] * 2 + src[r + 1]) * 0.25;
+          for (let i = r + 1; i < e; i++) t[i] = (src[i - 1] + src[i] * 2 + src[i + 1]) * 0.25;
+          t[e] = (src[e - 1] + src[e] * 2 + src[e]) * 0.25;
+        }
+        grow();
+        for (let y = 0; y < H; y++) {
+          if (!m[y]) continue;
+          const r = y * W, up = y > 0 ? -W : 0, dn = y < H - 1 ? W : 0;
+          for (let i = r; i < r + W; i++) out[i] = (t[i + up] + t[i] * 2 + t[i + dn]) * 0.25;
+        }
       }
+      this.fogPrimed = true;
     }
-    const img = this.fogCtx.createImageData(W, H), d = img.data;
     // unexplored land is near-black; land seen before lies under a cool blue-grey veil
-    for (let i = 0; i < N; i++) { const q = Math.min(1, Math.max(0, (a[i] - SHROUD) / (UNSEEN - SHROUD))); d[i * 4] = 16 - 10 * q; d[i * 4 + 1] = 22 - 14 * q; d[i * 4 + 2] = 36 - 24 * q; d[i * 4 + 3] = a[i] * 255; }
-    this.fogCtx.putImageData(img, 0, 0);
+    let y0 = H, y1 = -1;
+    for (let y = 0; y < H; y++) {
+      if (!m[y]) continue;
+      if (y < y0) y0 = y; y1 = y;
+      for (let i = y * W; i < (y + 1) * W; i++) { const q = Math.min(1, Math.max(0, (a[i] - SHROUD) / (UNSEEN - SHROUD))); d[i * 4] = 16 - 10 * q; d[i * 4 + 1] = 22 - 14 * q; d[i * 4 + 2] = 36 - 24 * q; d[i * 4 + 3] = a[i] * 255; }
+    }
+    if (y1 >= y0) this.fogCtx.putImageData(img, 0, 0, 0, y0, W, y1 - y0 + 1);
   }
 
   // ------------------------------------------------------------------ main draw
@@ -727,10 +849,10 @@ export class Renderer {
   // ------------------------------------------------------------------ building pictures ahead of time
   /** Each player's civilization and age as last seen, so an age-up can be noticed. */
   private seenAge: string[] = [];
-  private warmQ: [string, string, string, number][] = [];
+  private warmQ: [string, string, string, number, string][] = [];
   /**
    * Buildings are redrawn in the style of their owner's age. When a player starts or advances,
-   * queue every building type for that look and paint one per quiet frame, so the first sight of
+   * queue every building type for that look and paint them in idle time, so the first sight of
    * a building never stalls a frame; the pictures of the age left behind are dropped.
    */
   private prewarm(g: Game, t0: number) {
@@ -744,13 +866,18 @@ export class Renderer {
         const [civ, , a] = old.split('|');
         if (!ps.some((q) => q.civ === civ && String(q.age) === a)) forgetBuildingAge(civ, +a);
       }
-      for (const t of Object.keys(BUILDINGS)) if (!BUILDINGS[t].walkable) this.warmQ.push([t, p.civ, p.color, p.age]);
+      for (const [t, cfg] of Object.entries(BUILDINGS)) {
+        const variants = cfg.walkable ? ['f0', 'f1', 'f2', 'f3'] : cfg.wall ? ['h', 'v', 'x'] : [''];
+        for (const va of variants) this.warmQ.push([t, p.civ, p.color, p.age, va]);
+      }
     }
-    // one picture per frame, and only when the frame left room for it
-    if (this.warmQ.length && performance.now() - t0 < 6) {
-      const [t, civ, color, age] = this.warmQ.shift()!;
-      if (ps.some((p) => p.civ === civ && p.age === age)) buildingSprite(t, civ, color, 0, BUILDINGS[t].wall ? 'h' : '', age);
-    }
+    // idle time normally empties the queue (paintAhead); browsers without idle callbacks get one picture per quiet frame
+    if (this.warmQ.length && typeof requestIdleCallback !== 'function' && performance.now() - t0 < 6) this.warmOne(g);
+  }
+  private warmOne(g: Game) {
+    const [t, civ, color, age, va] = this.warmQ.shift()!;
+    if (!g.s.players.some((p) => p.civ === civ && p.age === age)) return; // that age has passed
+    buildingSprite(t, civ, color, 0, va, age); buildingShadow(t, civ, va, age);
   }
   private paint(g: Game, cam: Camera, alpha: number, o: DrawOpts) {
     const ctx = this.ctx, gfx = this.gfx;
@@ -774,6 +901,9 @@ export class Renderer {
     this.fresh = false;
     const cs = CH * ts;
     const cy1 = (vy1 / CH) | 0, cx1 = (vx1 / CH) | 0;
+    const v = this.view;
+    v.vx = cam.x - v.camX; v.vy = cam.y - v.camY; v.camX = cam.x; v.camY = cam.y;
+    v.cx0 = (vx0 / CH) | 0; v.cy0 = (vy0 / CH) | 0; v.cx1 = cx1; v.cy1 = cy1; v.far = farLod; v.ok = true;
     for (let cy = (vy0 / CH) | 0; cy <= cy1; cy++) for (let cx = (vx0 / CH) | 0; cx <= cx1; cx++) {
       const c = this.chunk(g, cx, cy, farLod, deadline) ?? (farLod ? this.near : this.far).get(cy * CHN + cx)?.c;
       // snap both edges to device pixels so neighbouring chunks share their border exactly
@@ -1139,15 +1269,12 @@ export class Renderer {
   }
 
   // ------------------------------------------------------------------ units
-  /** One unit frame from its strip; strips face right and are mirrored here for units facing left. */
+  /** One unit frame from its strip; units facing left use the strip's cached mirror image. */
   private blitUnit(img: HTMLCanvasElement, type: string, frame: number, x: number, y: number, k: number, left: boolean) {
     const ctx = this.ctx, G = unitGeom(type), cw = G.w * SS, ch = G.h * SS;
     if (!left) { ctx.drawImage(img, frame * cw, 0, cw, ch, x - G.fx * k, y - G.fy * k, G.w * k, G.h * k); return; }
-    // mirror about the unit's own x; the world is drawn under a plain (dpr, 0, 0, dpr, 0, 0) transform
-    const d = this.dpr;
-    ctx.setTransform(-d, 0, 0, d, 2 * x * d, 0);
-    ctx.drawImage(img, frame * cw, 0, cw, ch, x - G.fx * k, y - G.fy * k, G.w * k, G.h * k);
-    ctx.setTransform(d, 0, 0, d, 0, 0);
+    // the mirrored strip (cached) has the unit at w - fx in each cell
+    ctx.drawImage(unitStripLeft(img, type), frame * cw, 0, cw, ch, x - (G.w - G.fx) * k, y - G.fy * k, G.w * k, G.h * k);
   }
 
   private drawUnit(g: Game, u: Unit, yy: number, o: DrawOpts, sx: (x: number) => number, sy: (y: number) => number, ts: number, alpha: number, now: number, colors: string[]) {
@@ -1158,7 +1285,10 @@ export class Renderer {
     const sel = o.selected.has(u.id);
     const r = unitRadius(u.type) * ts;
     const small = ts < 13;
-    if (gfx.shadows && !small) ctx.drawImage(shadowBlob(), x - r * 1.35, y - r * 0.66, r * 3.6, r * 1.5);
+    const carrying = u.carry >= 1 && !!u.carryKind && u.order?.t === 'gather' && u.order.phase === 2;
+    // the shadow usually comes baked into the strip; drawn apart when something must go between them
+    const bake = gfx.shadows && !small && !sel && o.hover !== u.id && !carrying;
+    if (gfx.shadows && !small && !bake) ctx.drawImage(shadowBlob(), x - r * 1.35, y - r * 0.66, r * 3.6, r * 1.5);
     if (sel) { ctx.strokeStyle = '#ffffff'; ctx.lineWidth = Math.max(1.2, ts * 0.05); ctx.beginPath(); ctx.ellipse(x, y, r * 1.5, r * 0.8, 0, 0, 6.3); ctx.stroke(); }
     else if (o.hover === u.id) { ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.ellipse(x, y, r * 1.5, r * 0.8, 0, 0, 6.3); ctx.stroke(); }
     const ord = u.order;
@@ -1198,10 +1328,14 @@ export class Renderer {
         // squared up to the enemy: guard, and wind up just before the blow lands
         if (full) { strip = 'attack'; frame = cd > 0 && cd < windupTime(u.type) ? 1 : 0; }
       } else if (full && cfg.cls !== 'animal' && cfg.cls !== 'siege' && (Math.floor(now * 1.3 + u.id * 0.37) & 1)) frame = 1; // standing easy: a slow breath
-      const img = unitStrip(u.type, color, u.rank, strip, tool, gfx.vetFx);
-      // what the villager carries home
-      if (u.carry >= 1 && u.carryKind && ord?.t === 'gather' && ord.phase === 2) { const cs = 12 * k; ctx.drawImage(carrySprite(u.carryKind), x - u.face * 7 * k - cs / 2, y - 24 * k, cs, cs); }
-      this.blitUnit(img, u.type, frame, x, y, k, u.face < 0);
+      const baked = bake ? unitStripShadowed(u.type, color, u.rank, strip, tool, gfx.vetFx, u.face < 0) : null;
+      if (baked) { const G = unitGeom(u.type), cw = G.w * SS; ctx.drawImage(baked, frame * cw, 0, cw, G.h * SS, x - (u.face < 0 ? G.w - G.fx : G.fx) * k, y - G.fy * k, G.w * k, G.h * k); }
+      else {
+        if (bake) ctx.drawImage(shadowBlob(), x - r * 1.35, y - r * 0.66, r * 3.6, r * 1.5); // no room in the cell for it
+        // what the villager carries home
+        if (carrying) { const cs = 12 * k; ctx.drawImage(carrySprite(u.carryKind!), x - u.face * 7 * k - cs / 2, y - 24 * k, cs, cs); }
+        this.blitUnit(unitStrip(u.type, color, u.rank, strip, tool, gfx.vetFx), u.type, frame, x, y, k, u.face < 0);
+      }
       // dust kicked up by cavalry at speed
       if (full && o.animate && gfx.particles && cfg.cls === 'cavalry' && u.moving && ((this.frame + u.id) % 8 === 0) && this.parts.length < 300) {
         const wx = u.px + (u.x - u.px) * alpha - u.face * 0.32, wy = yy - 0.02;
@@ -1213,11 +1347,9 @@ export class Renderer {
     // rank insignia: chevrons above the head with a minimum on-screen size
     if (u.rank > 0) {
       const kk = Math.max(3.6, ts * 0.13), top = y - (small ? ts * 0.75 : ts * (cfg.cls === 'cavalry' ? 1.38 : 1.1)) - kk;
-      ctx.strokeStyle = '#1a1a1a'; ctx.lineWidth = Math.max(2.4, kk * 0.7);
-      for (let pass = 0; pass < 2; pass++) {
-        for (let c = 0; c < u.rank; c++) { ctx.beginPath(); ctx.moveTo(x - kk, top + c * kk * 0.55); ctx.lineTo(x, top - kk * 0.5 + c * kk * 0.55); ctx.lineTo(x + kk, top + c * kk * 0.55); ctx.stroke(); }
-        ctx.strokeStyle = RANK_COLORS[u.rank]; ctx.lineWidth = Math.max(1.2, kk * 0.34);
-      }
+      const ch = this.chevrons(u.rank, kk), d = this.dpr;
+      // one cached picture per rank and size, placed on whole device pixels (sharp, and no per-unit paths)
+      ctx.drawImage(ch.c, Math.round((x - ch.ox) * d) / d, Math.round((top - ch.oy) * d) / d, ch.c.width / d, ch.c.height / d);
     }
     const st = unitStats(g, u);
     const f = u.hp / st.maxHp;
@@ -1255,6 +1387,31 @@ export class Renderer {
     }
   }
 
+  /** Rank chevrons for one rank at one size, drawn at device resolution; (ox, oy) is where (x, top) falls in it. */
+  private chev = new Map<number, { c: HTMLCanvasElement; ox: number; oy: number }>();
+  private chevDpr = 0;
+  private chevrons(rank: number, kk0: number) {
+    if (this.chevDpr !== this.dpr) { this.chev.clear(); this.chevDpr = this.dpr; }
+    const q = Math.round(kk0 * 20), key = q * 4 + rank;
+    let e = this.chev.get(key);
+    if (e) return e;
+    if (this.chev.size > 96) this.chev.clear(); // zooming walks through sizes; keep the set small
+    const kk = q / 20, d = this.dpr, lw = Math.max(2.4, kk * 0.7), pad = lw / 2 + 1;
+    const ox = kk + pad, oy = kk * 0.5 + pad;
+    const c = document.createElement('canvas');
+    c.width = Math.ceil((2 * kk + 2 * pad) * d); c.height = Math.ceil((kk * 0.5 + (rank - 1) * kk * 0.55 + 2 * pad) * d);
+    const x = c.getContext('2d')!;
+    x.setTransform(d, 0, 0, d, 0, 0); x.lineCap = 'butt'; x.lineJoin = 'miter';
+    x.strokeStyle = '#1a1a1a'; x.lineWidth = lw;
+    for (let pass = 0; pass < 2; pass++) {
+      for (let k = 0; k < rank; k++) { x.beginPath(); x.moveTo(ox - kk, oy + k * kk * 0.55); x.lineTo(ox, oy - kk * 0.5 + k * kk * 0.55); x.lineTo(ox + kk, oy + k * kk * 0.55); x.stroke(); }
+      x.strokeStyle = RANK_COLORS[rank]; x.lineWidth = Math.max(1.2, kk * 0.34);
+    }
+    e = { c, ox, oy };
+    this.chev.set(key, e);
+    return e;
+  }
+
   // ------------------------------------------------------------------ minimap
   drawMinimap(g: Game, cam: Camera, now: number) {
     const m = this.mini, x = m.getContext('2d')!;
@@ -1262,13 +1419,15 @@ export class Renderer {
     if (now - this.miniBaseAt > 3) {
       this.miniBaseAt = now;
       const bx = this.miniBase.getContext('2d')!;
-      const img = bx.createImageData(W, H), d = img.data, t = g.map.terrain;
-      const pal: Record<number, [number, number, number]> = { 0: [96, 152, 68], 1: [156, 130, 90], 2: [50, 108, 172], 3: [104, 164, 184], 4: [108, 104, 100], 5: [138, 98, 56], 6: [206, 190, 140] };
+      const img = this.miniImg ??= bx.createImageData(W, H), px = new Uint32Array(img.data.buffer), t = g.map.terrain;
+      const rgb = (r: number, gg: number, b: number) => 0xff000000 | (b << 16) | (gg << 8) | r; // RGBA bytes, little-endian
+      const pal = [rgb(96, 152, 68), rgb(156, 130, 90), rgb(50, 108, 172), rgb(104, 164, 184), rgb(108, 104, 100), rgb(138, 98, 56), rgb(206, 190, 140)];
+      const TREE = rgb(44, 100, 48), GOLD = rgb(242, 197, 49), STONE = rgb(190, 190, 195), tk = s.treeKind, tn = g.tileNode;
       for (let i = 0; i < N; i++) {
         let c = pal[t[i]];
-        if (s.treeKind[i] === 1) c = [44, 100, 48];
-        else if (g.tileNode[i]) { const n = g.nodes.get(g.tileNode[i]); c = n?.type === 'gold' ? [242, 197, 49] : n?.type === 'stone' ? [190, 190, 195] : c; }
-        d[i * 4] = c[0]; d[i * 4 + 1] = c[1]; d[i * 4 + 2] = c[2]; d[i * 4 + 3] = 255;
+        if (tk[i] === 1) c = TREE;
+        else if (tn[i]) { const n = g.nodes.get(tn[i]); c = n?.type === 'gold' ? GOLD : n?.type === 'stone' ? STONE : c; }
+        px[i] = c;
       }
       bx.putImageData(img, 0, 0);
     }

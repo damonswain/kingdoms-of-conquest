@@ -4,7 +4,7 @@
 // frame for both facings, so a whole army draws from a handful of textures. Soldiers keep
 // their faction colour (tunic, shield, caparison) at every rank; veterans add bronze,
 // silver or gold helmets, pauldrons, weapon metal, trim, capes and plumes on top.
-import { UNITS } from '../config/units';
+import { UNITS, unitRadius } from '../config/units';
 import { BUILDINGS } from '../config/buildings';
 import { CIVS } from '../config/civilizations';
 import { RANK_COLORS } from '../config/veterans';
@@ -22,8 +22,8 @@ const cache = new Map<string, HTMLCanvasElement>();
 // =====================================================================================
 //
 // A unit's frames are cached as strips: one canvas per (type, colour, rank, strip, tool),
-// one row, facing right. Left-facing units are the same picture mirrored at draw time (the
-// atlas used to hold an identical mirrored row). Strips are built only when first needed, so
+// one row, facing right. Left-facing units use a mirrored copy made the first time a strip is
+// drawn facing left (unitStripLeft), so drawing them needs no transform change per unit. Strips are built only when first needed, so
 // a soldier who never fights never pays for his attack frames and only villagers have work
 // strips.
 
@@ -680,6 +680,13 @@ export function unitStrip(type: string, color: string, rank: number, strip: stri
   const key = `us|${type}|${color}|${rank}|${strip}|${tool}|${glow && rank === 3}`;
   let c = cache.get(key);
   if (c) return c;
+  c = buildStrip(type, color, rank, strip, tool, glow);
+  cache.set(key, c);
+  stripBytes += c.width * c.height * 4;
+  return c;
+}
+function buildStrip(type: string, color: string, rank: number, strip: string, tool: string, glow: boolean): HTMLCanvasElement {
+  let c: HTMLCanvasElement;
   const G = unitGeom(type), n = STRIP_FRAMES[strip] ?? 1;
   const tl = strip.startsWith('w:') ? WORK[strip].tool : tool;
   const [cv, x] = canvas(G.w * n, G.h);
@@ -701,11 +708,64 @@ export function unitStrip(type: string, color: string, rank: number, strip: stri
     gx.shadowBlur = 0; gx.drawImage(base, 0, 0);
     c = g;
   }
-  cache.set(key, c);
-  stripBytes += c.width * c.height * 4;
   return c;
 }
+
+/** Where a unit's ground shadow lies, in logical pixels from its feet (the renderer draws the same rectangle). */
+export function unitShadowRect(type: string): [number, number, number, number] {
+  const r = unitRadius(type) * 32;
+  return [-r * 1.35, -r * 0.66, r * 3.6, r * 1.5];
+}
+const shadowFits = new Map<string, boolean>();
+/**
+ * A strip with the ground shadow already under every frame, facing right or left (the shadow
+ * falls to the right either way). Drawing a unit is then one image instead of two. Both
+ * facings are made together; the plain strip is not kept unless something else asked for it.
+ * Null when the shadow does not fit inside the unit's cell (siege engines, animals).
+ */
+export function unitStripShadowed(type: string, color: string, rank: number, strip: string, tool: string, glow: boolean, left: boolean): HTMLCanvasElement | null {
+  const key = `uss|${type}|${color}|${rank}|${strip}|${tool}|${glow && rank === 3}`;
+  let c = cache.get(key + (left ? 'L' : 'R'));
+  if (c) return c;
+  const G = unitGeom(type), [sx, sy, sw, sh] = unitShadowRect(type);
+  let fits = shadowFits.get(type);
+  if (fits === undefined) {
+    fits = UNITS[type]?.cls !== 'animal' && UNITS[type]?.cls !== 'siege' && G.fx + sx >= 0 && G.fx + sx + sw <= G.w && G.w - G.fx + sx >= 0 && G.w - G.fx + sx + sw <= G.w && G.fy + sy >= 0 && G.fy + sy + sh <= G.h;
+    shadowFits.set(type, fits);
+  }
+  if (!fits) return null;
+  const plain = cache.get(`us|${type}|${color}|${rank}|${strip}|${tool}|${glow && rank === 3}`) ?? buildStrip(type, color, rank, strip, tool, glow);
+  const n = Math.round(plain.width / (G.w * S)), blob = shadowBlob();
+  for (const lf of [false, true]) {
+    const [cv, x] = canvas(G.w * n, G.h);
+    const foot = lf ? G.w - G.fx : G.fx;
+    for (let f = 0; f < n; f++) x.drawImage(blob, f * G.w + foot + sx, G.fy + sy, sw, sh);
+    x.setTransform(1, 0, 0, 1, 0, 0);
+    if (lf) { const cw = G.w * S; for (let f = 0; f < n; f++) { x.setTransform(-1, 0, 0, 1, (2 * f + 1) * cw, 0); x.drawImage(plain, f * cw, 0, cw, plain.height, f * cw, 0, cw, plain.height); } }
+    else x.drawImage(plain, 0, 0);
+    cache.set(key + (lf ? 'L' : 'R'), cv);
+    stripBytes += cv.width * cv.height * 4;
+    if (lf === left) c = cv;
+  }
+  return c!;
+}
 let stripBytes = 0;
+const mirrors = new WeakMap<HTMLCanvasElement, HTMLCanvasElement>();
+/**
+ * The same strip facing left: every frame flipped inside its own cell, so the unit stands at
+ * (w - fx, fy). Made on first use; drawing it needs no transform change per unit.
+ */
+export function unitStripLeft(c: HTMLCanvasElement, type: string): HTMLCanvasElement {
+  let m = mirrors.get(c);
+  if (m) return m;
+  const G = unitGeom(type), cw = G.w * S, n = Math.round(c.width / cw);
+  m = document.createElement('canvas'); m.width = c.width; m.height = c.height;
+  const x = m.getContext('2d')!;
+  for (let f = 0; f < n; f++) { x.setTransform(-1, 0, 0, 1, (2 * f + 1) * cw, 0); x.drawImage(c, f * cw, 0, cw, c.height, f * cw, 0, cw, c.height); }
+  mirrors.set(c, m);
+  stripBytes += m.width * m.height * 4;
+  return m;
+}
 /** Bytes held by unit strips built so far (for the developer panel and the playtest). */
 export function unitStripBytes(): number { return stripBytes; }
 

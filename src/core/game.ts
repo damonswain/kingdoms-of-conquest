@@ -39,8 +39,9 @@ export class Game {
   events: GEvent[] = [];
   dirty: number[] = []; // tiles whose terrain rendering changed
   paths: Pathfinder;
-  private head = new Int32Array(GW * GW);
-  private next = new Int32Array(1024);
+  private cellStart = new Int32Array(GW * GW + 1);
+  private cellFill = new Int32Array(GW * GW);
+  private cellUnits: Unit[] = [];
   private bgrid: number[][] = [];
   /** Timing of the last tick in ms (for the developer overlay / benchmarks). */
   lastTickMs = 0;
@@ -210,26 +211,33 @@ export class Game {
 
   // ------------------------------------------------------------------ spatial queries
   rebuildGrid() {
-    const units = this.s.units;
-    if (this.next.length < units.length) this.next = new Int32Array(units.length * 2);
-    this.head.fill(-1);
+    // Units on the field, bucketed by cell: cellUnits[cellStart[c] .. cellStart[c + 1]) are the
+    // units in cell c, highest index first (the order forNear has always visited them in).
+    const units = this.s.units, start = this.cellStart, fillAt = this.cellFill, cu = this.cellUnits;
+    start.fill(0);
     for (let i = 0; i < units.length; i++) {
       const u = units[i];
       if (u.dead || u.inside) continue;
-      const c = ((u.y / CS) | 0) * GW + ((u.x / CS) | 0);
-      this.next[i] = this.head[c];
-      this.head[c] = i;
+      start[((u.y / CS) | 0) * GW + ((u.x / CS) | 0) + 1]++;
     }
+    for (let c = 0; c < GW * GW; c++) { start[c + 1] += start[c]; fillAt[c] = start[c]; }
+    for (let i = units.length - 1; i >= 0; i--) {
+      const u = units[i];
+      if (u.dead || u.inside) continue;
+      cu[fillAt[((u.y / CS) | 0) * GW + ((u.x / CS) | 0)]++] = u;
+    }
+    cu.length = start[GW * GW];
   }
   /** Calls fn for every unit on the field within r tiles (approximately; fn must distance-check). */
   forNear(x: number, y: number, r: number, fn: (u: Unit) => void) {
-    const units = this.s.units;
+    const start = this.cellStart, cu = this.cellUnits;
     const x0 = Math.max(0, ((x - r) / CS) | 0), x1 = Math.min(GW - 1, ((x + r) / CS) | 0);
     const y0 = Math.max(0, ((y - r) / CS) | 0), y1 = Math.min(GW - 1, ((y + r) / CS) | 0);
-    for (let cy = y0; cy <= y1; cy++) for (let cx = x0; cx <= x1; cx++) {
-      for (let i = this.head[cy * GW + cx]; i >= 0; i = this.next[i]) {
-        const u = units[i];
-        if (u && !u.dead && !u.inside) fn(u);
+    for (let cy = y0; cy <= y1; cy++) {
+      const row = cy * GW;
+      for (let k = start[row + x0], e = start[row + x1 + 1]; k < e; k++) {
+        const u = cu[k];
+        if (!u.dead && !u.inside) fn(u);
       }
     }
   }
