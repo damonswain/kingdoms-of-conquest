@@ -51,10 +51,16 @@ function engage(g: Game, u: Unit, st: UStats, t: Unit | Building, dt: number, ex
     // walking at its centre: attackers fan out around it and do not pile up behind each other
     if (st.range <= 0 && d < 3 && d > 1e-3) {
       const k = (reach - 0.12) / d;
-      // no way through to this one: an automatically chosen target is swapped for a nearby enemy with room around it
-      if (!crowdStep(g, u, t.x + (u.x - t.x) * k, t.y + (u.y - t.y) * k, step, t.id) && !explicit && (g.s.tick + u.id) % 5 === 0) {
-        const alt = roomier(g, u, t, 4);
-        if (alt) { besiegers.set(alt.id, (besiegers.get(alt.id) ?? 0) + 1); u.target = alt.id; }
+      const rx = t.x + (u.x - t.x) * k, ry = t.y + (u.y - t.y) * k;
+      if (!crowdStep(g, u, rx, ry, step, t.id)) {
+        // no way through to this one: an automatically chosen target is swapped for a nearby enemy with room around it
+        let alt: Unit | null = null;
+        if (!explicit && (g.s.tick + u.id) % 5 === 0) {
+          alt = roomier(g, u, t, 4);
+          if (alt) { besiegers.set(alt.id, (besiegers.get(alt.id) ?? 0) + 1); u.target = alt.id; }
+        }
+        // otherwise press closer to the rank in front and slip round it where there is a gap
+        if (!alt) crowdStep(g, u, rx, ry, step, t.id, PRESS);
       }
     } else goTo(g, u, t.x, t.y, step);
   } else if (approach(g, u, t.x, t.y, t.x + t.w - 1, t.y + t.h - 1, 1, step) && distTo(u, t) > reach + 0.6) return false;
@@ -82,6 +88,13 @@ function pick(g: Game, u: Unit, radius: number): number {
   if (best !== id) besiegers.set(best, (besiegers.get(best) ?? 0) + 1);
   return best;
 }
+
+/**
+ * A melee soldier blocked on its way to the ring round its target (the rank in front is in the
+ * way) closes up to this fraction of the usual room between soldiers instead of standing
+ * still, so the ranks behind press in and slip into gaps rather than waiting a whole fight.
+ */
+const PRESS = 0.6;
 
 /** The nearest enemy soldier on t's side, other than t, that still has room around it. */
 function roomier(g: Game, u: Unit, t: Unit, radius: number): Unit | null {

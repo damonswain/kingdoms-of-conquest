@@ -126,3 +126,47 @@ export function jitter(g: Game, us: Unit[], ticks = 20): number {
   }
   return n ? sum / n : 0;
 }
+
+/** Idle share near the enemy per class, survivors at 15 s and seconds until a side is down to 10%. */
+/** Battle pace (bench/pace.bench.ts, tests/pace.test.ts). */
+export function pace(perSide: number, seconds = 90) {
+  const { g, units } = battleScene(perSide);
+  const near: Record<string, number> = {}, idle: Record<string, number> = {};
+  let meleeNear = 0, meleeIdle = 0;
+  let alive15 = 0, end = 0;
+  // positions over the last second, to tell walking from shuffling on the spot
+  const hist = new Map<number, { x: number; y: number }[]>();
+  for (let t = 1; t <= seconds * 10; t++) {
+    g.tick();
+    const us = units();
+    for (const u of us) {
+      const cls = UNITS[u.type].cls;
+      let h = hist.get(u.id);
+      if (!h) hist.set(u.id, (h = []));
+      h.push({ x: u.x, y: u.y });
+      if (h.length > 11) h.shift();
+      let close = false;
+      g.forNear(u.x, u.y, 6, (v) => { if (!close && v.owner >= 0 && v.owner !== u.owner && !v.dead && Math.hypot(v.x - u.x, v.y - u.y) <= 6) close = true; });
+      if (!close || h.length < 11) continue;
+      near[cls] = (near[cls] ?? 0) + 1;
+      const melee = UNITS[u.type].range <= 0;
+      if (melee) meleeNear++;
+      const walked = Math.hypot(u.x - h[0].x, u.y - h[0].y);
+      // busy: its target is within striking reach, or it covered half a tile in the last second
+      const tg = u.target ? g.units.get(u.target) : undefined;
+      const st = UNITS[u.type];
+      const reach = tg ? (st.range > 0 ? st.range + unitRadius(tg.type) : 0.6 + unitRadius(u.type) + unitRadius(tg.type)) : 0;
+      const striking = !!tg && !tg.dead && Math.hypot(tg.x - u.x, tg.y - u.y) <= reach;
+      if (!striking && walked < 0.5) { idle[cls] = (idle[cls] ?? 0) + 1; if (melee) meleeIdle++; }
+    }
+    if (t === 150) alive15 = us.length;
+    if (!end) {
+      const a = us.filter((u) => u.owner === 0).length, b = us.length - a;
+      if (a <= perSide * 0.1 || b <= perSide * 0.1) end = t / 10;
+    }
+  }
+  const share: Record<string, number> = {};
+  let ni = 0, nn = 0;
+  for (const c of Object.keys(near)) { share[c] = idle[c] / near[c]; ni += idle[c]; nn += near[c]; }
+  return { share, all: ni / Math.max(1, nn), melee: meleeIdle / Math.max(1, meleeNear), alive15, end };
+}
