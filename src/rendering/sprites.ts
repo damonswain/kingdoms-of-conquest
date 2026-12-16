@@ -10,7 +10,7 @@ import { CIVS } from '../config/civilizations';
 import { RANK_COLORS } from '../config/veterans';
 
 import { type Ctx, S, canvas, shade, mix, line, circ, ell, rrect, poly, hash, masonry } from './materials';
-import { BTOP, btop, drawBuilding, type BuildingMeta } from './buildingArt';
+import { BTOP, btop, drawBuilding, constructionSite, type BuildingMeta } from './buildingArt';
 
 export { shade, BTOP, btop };
 export type { BuildingMeta };
@@ -776,7 +776,7 @@ function paint(type: string, civId: string, color: string, variant: string, age:
   const w = cfg.w * 32, h = cfg.h * 32, base = BTOP + h - 3;
   const [ground, g] = canvas(w, h + BTOP);
   const [body, x] = canvas(w, h + BTOP);
-  const meta: BuildingMeta = { flags: [], smoke: [], mill: null };
+  const meta: BuildingMeta = { flags: [], smoke: [], mill: null, plan: [] };
   drawBuilding({ x, g, civ: CIVS[civId] ?? CIVS.english, color, meta, W: w, H: h, base, age, top: BTOP }, type, variant);
   // the cast shadow: the structure's silhouette laid over to the right along the ground
   const pad = shadowPad(type);
@@ -873,28 +873,9 @@ export function constructionSprite(type: string, civId: string, color: string, s
     x.globalAlpha = 0.25; x.drawImage(full, 0, 0, W, H + BTOP); x.globalAlpha = 1;
     x.save(); x.beginPath(); x.rect(0, BTOP + H - (H + BTOP * 0.4) * f, W, (H + BTOP) * f); x.clip(); x.drawImage(full, 0, 0, W, H + BTOP); x.restore();
   } else {
-    // trampled ground and a stone footing
-    x.fillStyle = 'rgba(122,96,62,0.7)'; x.beginPath(); x.roundRect(2, BTOP + 4, W - 4, H - 4, 6); x.fill();
-    x.fillStyle = 'rgba(90,70,45,0.5)'; for (let i = 0; i < 26; i++) x.fillRect(4 + hash(i, 5) * (W - 8), BTOP + 6 + hash(5, i) * (H - 8), 2.4, 1.4);
-    masonry(x, 5, base - 3.5, W - 10, 3.5, '#8f8b82', 2, 3.5); masonry(x, 5, BTOP + 8, W - 10, 3, '#8f8b82', 4, 3); masonry(x, 5, BTOP + 8, 3, H - 12, '#86827a', 6, 3.4); masonry(x, W - 8, BTOP + 8, 3, H - 12, '#86827a', 8, 3.4);
-    for (const [px, py] of [[6, base], [W - 6, base], [6, BTOP + 10], [W - 6, BTOP + 10]]) line(x, px, py, px, py - 7, '#6b4a2b', 1.6);
-    if (stage >= 1) {
-      const f = stage === 1 ? 0.42 : 0.74;
-      x.save(); x.beginPath(); x.rect(0, BTOP + H - (H + BTOP) * f, W, (H + BTOP) * f); x.clip(); x.drawImage(full, 0, 0, W, H + BTOP); x.restore();
-      // scaffolding poles, ledgers and a ladder
-      const topY = BTOP + H - (H + BTOP) * f - 6;
-      x.strokeStyle = '#c9a25a'; x.lineWidth = 1.4;
-      for (let i = 0; i <= Math.max(2, cfg.w); i++) { const px = 4 + (i * (W - 8)) / Math.max(2, cfg.w); x.beginPath(); x.moveTo(px, base + 1); x.lineTo(px, topY); x.stroke(); }
-      x.strokeStyle = '#a8843f'; x.lineWidth = 1.2;
-      for (let yy = base - 9; yy > topY; yy -= 11) { x.beginPath(); x.moveTo(3, yy); x.lineTo(W - 3, yy); x.stroke(); }
-      x.strokeStyle = '#8a6238'; x.lineWidth = 1; x.beginPath(); x.moveTo(W * 0.3, base + 1); x.lineTo(W * 0.3 + 6, topY + 4); x.moveTo(W * 0.3 + 5, base + 1); x.lineTo(W * 0.3 + 11, topY + 4); x.stroke();
-      for (let yy = base - 3; yy > topY + 4; yy -= 4) { const t = (base + 1 - yy) / (base + 1 - topY - 4); x.beginPath(); x.moveTo(W * 0.3 + 6 * t, yy); x.lineTo(W * 0.3 + 5 + 6 * t, yy); x.stroke(); }
-    } else {
-      // string lines, a spade and a pile of timber
-      x.strokeStyle = 'rgba(240,230,200,0.7)'; x.lineWidth = 0.7; x.setLineDash([3, 2]); x.strokeRect(6, BTOP + 10, W - 12, H - 16); x.setLineDash([]);
-      for (let i = 0; i < 3; i++) rrect(x, W * 0.55, base - 3 - i * 3, 12, 2.6, 0.6, i % 2 ? '#9a7446' : '#8a6238');
-      line(x, W * 0.3, base - 2, W * 0.34, base - 14, '#6b4a2b', 1.4); rrect(x, W * 0.3 - 1.8, base - 3, 3.6, 4.4, 0.8, '#8d9299');
-    }
+    // a building site following the plan of the building itself
+    const meta = buildingMeta(type, civId, age, variant);
+    constructionSite(x, full, meta.plan ?? [], stage, W, H, BTOP, type.length * 7 + (variant.charCodeAt(1) || 0));
   }
   cache.set(key, cv);
   return cv;

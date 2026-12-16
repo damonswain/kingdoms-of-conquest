@@ -20,8 +20,14 @@ export const BTOP = 56;
 const TOPS: Record<string, number> = { castle: 104, fortress: 80, townCenter: 76 };
 /** Headroom above the footprint of this building type's sprite (logical pixels). */
 export function btop(type: string): number { return TOPS[type] ?? BTOP; }
-export interface BuildingMeta { flags: [number, number, number][]; smoke: [number, number][]; mill: [number, number, number] | null; bell?: [number, number] }
-export interface Painter { x: Ctx; g: Ctx; civ: CivCfg; color: string; meta: BuildingMeta; W: number; H: number; base: number; age: number; top: number }
+/**
+ * One mass of a building as it was drawn: a block (its front-left foot, width, depth, wall height,
+ * and the roof on it), a round tower (`round` = radius, foot centre at x + w/2), or a north-south
+ * curtain seen from above (`v`, running back from y to y - d). Construction sites and fires read these.
+ */
+export interface PlanPart { x: number; y: number; w: number; d: number; h: number; kind: 'wood' | 'stone'; roof?: RoofShape; r?: number; round?: number; v?: boolean; up?: boolean }
+export interface BuildingMeta { flags: [number, number, number][]; smoke: [number, number][]; mill: [number, number, number] | null; bell?: [number, number]; plan?: PlanPart[] }
+export interface Painter { x: Ctx; g: Ctx; civ: CivCfg; color: string; meta: BuildingMeta; W: number; H: number; base: number; age: number; top: number; /** set while drawing a mass that stands on another (turrets, an upper stage) */ up?: boolean }
 
 
 // ------------------------------------------------------------------------------------ volume
@@ -164,7 +170,7 @@ function doorFor(x: Ctx, L: Look, cx: number, by: number, w: number, h: number) 
 }
 
 // ------------------------------------------------------------------------------------ roofs
-type RoofShape = 'gx' | 'gd' | 'hip' | 'shed' | 'pyr';
+export type RoofShape = 'gx' | 'gd' | 'hip' | 'shed' | 'pyr';
 /** The planes of a roof over block b: each is [eave start, eave end, ...points up the slope]. */
 function roofPlanes(b: Blk, shape: RoofShape, r: number, ov: number): V3[][] {
   const { w, d, h } = b, E = h - 0.5, T = h + r;
@@ -316,6 +322,7 @@ function riseFor(b: Blk, shape: RoofShape, L: Look, kind: RoofKind) {
 function house(p: Painter, b: Blk, o: HouseOpts): number {
   const { x } = p, L = o.L ?? look(p), seed = o.seed ?? Math.round(b.x * 3 + b.w * 7 + b.y);
   const kind = o.roofKind ?? L.roof, r = o.rise ?? riseFor(b, o.roof, L, kind);
+  p.meta.plan?.push({ x: b.x, y: b.y, w: b.w, d: b.d, h: b.h, kind: L.wall === 'stone' ? 'stone' : 'wood', roof: o.noRoof ? undefined : o.roof, r, up: p.up });
   // side wall, and the gable above it when the ridge runs across the view
   x.save(); onSide(x, b);
   const tri = o.roof === 'gx' ? [0, 0, b.d / 2, -r, b.d, 0] : o.roof === 'shed' ? [0, 0, b.d, -r, b.d, 0] : null;
@@ -395,6 +402,7 @@ function stoneBlock(p: Painter, b: Blk, col: string, o: TowerKitOpts = {}) {
   for (let i = 0; i < (o.slits ?? 0); i++) slit(x, b.x + b.w / 2, b.y - b.h + b.h * 0.3 + i * 13, 6.5, true);
   if (o.ivy) ivy(x, b.x + 1, b.y, Math.min(b.h * 0.7, o.ivy), seed);
   const roofTop = o.roof ?? 'cren';
+  { const L = look(p, true); p.meta.plan?.push({ x: b.x, y: b.y, w: b.w, d: b.d, h: b.h + (roofTop === 'cren' ? 4 : 0), kind: 'stone', roof: roofTop === 'cren' || roofTop === 'none' || o.hoard ? undefined : roofTop === 'gx' ? 'gx' : roofTop === 'hip' ? 'hip' : 'pyr', r: o.rise ?? (roofTop === 'gx' ? b.d * 0.5 : b.w * 0.75) * Math.max(1, L.pitch) * (roofTop === 'pyr' ? 1.25 : 1), up: p.up }); }
   if (roofTop === 'none') return;
   if (roofTop === 'cren') {
     // a corbel course, then the battlements
@@ -462,6 +470,7 @@ interface TowerOpts { roof?: boolean; flag?: number; slits?: number; hoard?: boo
 function roundTower(p: Painter, cx: number, yb: number, r: number, h: number, col: string, o: TowerOpts = {}) {
   const { x } = p, seed = o.seed ?? Math.round(cx * 3 + r + yb);
   const px = cx - r, yt = yb - h, ry = r * 0.26;
+  p.meta.plan?.push({ x: px, y: yb, w: r * 2, d: 0, h, kind: 'stone', round: r, up: p.up });
   x.save();
   x.beginPath(); x.moveTo(px, yt); x.lineTo(px, yb - ry); x.ellipse(cx, yb - ry, r, ry, 0, Math.PI, 0, true); x.lineTo(px + r * 2, yt); x.closePath(); x.clip();
   masonry(x, px, yt, r * 2, h, col, seed);
@@ -581,6 +590,7 @@ const STONE = PAL.stone;
  */
 function vCurtain(p: Painter, x0: number, w: number, yTop: number, yBot: number, h: number, col: string, seed: number) {
   const { x } = p, t0 = yTop - h, t1 = yBot - h;
+  p.meta.plan?.push({ x: x0, y: yBot, w, d: yBot - yTop, h, kind: 'stone', v: true });
   masonry(x, x0, t1, w, h, col, seed);
   x.fillStyle = 'rgba(255,255,255,0.08)'; x.fillRect(x0, t1, 1.2, h); x.fillStyle = 'rgba(0,0,0,0.16)'; x.fillRect(x0 + w - 3, t1, 3, h);
   footing(x, x0, yBot, w, seed);
@@ -642,7 +652,7 @@ function stronghold(p: Painter, o: Hold) {
   // the keep
   const [kw, kd, kh] = o.keep, kb: Blk = { x: Math.round(W * 0.46 - (kw + KX * kd) / 2), y: backY + 12 + KY * kd, w: kw, d: kd, h: kh };
   const turrets = o.turrets && (civ === 'en' || civ === 'fr');
-  const turret = (u: number, d: number) => { const [cx, cy] = pr(kb, u, d, kb.h); roundTower(p, cx, cy + 3, Math.max(4.5, kw * 0.1), 15 + kw * 0.12, mix(keepCol, '#ffffff', 0.06), { roof: civ === 'fr', cone: 1.5, seed: seed + u + d, slits: 1 }); };
+  const turret = (u: number, d: number) => { const [cx, cy] = pr(kb, u, d, kb.h); p.up = true; roundTower(p, cx, cy + 3, Math.max(4.5, kw * 0.1), 15 + kw * 0.12, mix(keepCol, '#ffffff', 0.06), { roof: civ === 'fr', cone: 1.5, seed: seed + u + d, slits: 1 }); p.up = false; };
   if (turrets && civ === 'fr') { turret(3, kd - 3); turret(kw - 3, kd - 3); }
   const keepRoof = civ === 'en' ? (o.turrets ? 'cren' : 'cren') : civ === 'fr' ? 'hip' : civ === 'no' ? 'gx' : o.turrets ? 'hip' : 'pyr';
   stoneBlock(p, { ...kb, h: hoard ? kb.h - 8 : kb.h }, keepCol, { seed: seed + 7, slits: 0, sideSlits: 2, flag: 2, roof: keepRoof, hoard, rise: civ === 'fr' ? kw * 0.62 : civ === 'de' ? kw * (o.turrets ? 0.6 : 1.1) : civ === 'no' ? kd * 0.75 : undefined });
@@ -900,7 +910,8 @@ export function drawBuilding(p: Painter, type: string, variant = 'h') {
         if (p.age === 1) { stoneBlock(p, tb, L.stone, { roof: 'none', slits: 1, sideSlits: 1, seed: 41 }); door(x, tb.x + tb.w / 2, tb.y, 7, 11, true, true); }
         const ub: Blk = { x: tb.x - 1.5 - KX * 1.5, y: tb.y - tb.h + KY * 1.5, w: tb.w + 3, d: tb.d + 3, h: p.age === 1 ? 30 : 56 };
         const Lt: Look = { ...L, wall: p.age === 1 && !L.turf ? 'frame' : 'logs', col: p.age === 1 && !L.turf ? L.col : '#80603c', plinth: 0, glazed: false };
-        house(p, ub, { roof: 'pyr', L: Lt, door: p.age === 0 ? 7 : 0, win: 0, sideWin: 1, seed: 43, ov: 3.5, front: (x2, b2) => { x2.fillStyle = '#1b1612'; for (let i = 0; i < 2; i++) x2.fillRect(b2.x + 6 + i * (b2.w - 15), b2.y - b2.h + 5, 3, 4); banner(x2, b2.x + b2.w / 2, b2.y - b2.h + 8, 6, 9, color); } });
+        p.up = p.age === 1; house(p, ub, { roof: 'pyr', L: Lt, door: p.age === 0 ? 7 : 0, win: 0, sideWin: 1, seed: 43, ov: 3.5, front: (x2, b2) => { x2.fillStyle = '#1b1612'; for (let i = 0; i < 2; i++) x2.fillRect(b2.x + 6 + i * (b2.w - 15), b2.y - b2.h + 5, 3, 4); banner(x2, b2.x + b2.w / 2, b2.y - b2.h + 8, 6, 9, color); } });
+        p.up = false;
         const q = pr(ub, ub.w / 2, ub.d / 2, ub.h + riseFor(ub, 'pyr', Lt, Lt.roof)); meta.flags.push([q[0], q[1], 1]);
       }
       // a ladder and firewood at the foot
@@ -1016,12 +1027,14 @@ export function drawBuilding(p: Painter, type: string, variant = 'h') {
         line(x, cx - 13, legY + 1.5, cx + 13, legY + 1.5, PAL.wood, 1.8);
         x.fillStyle = PAL.woodDark; x.fillRect(cx - 1.6, legY - 22, 3.2, 22);
         const mb: Blk = { x: cx - 10, y: legY - 18, w: 18, d: 16, h: 26 };
-        house(p, mb, { roof: 'gx', L: { ...L, wall: 'logs', col: '#8a6a44', plinth: 0 }, door: 0, win: 0, sideWin: 1, seed: 12, roofKind: 'shingle', roofCol: '#6a4d32', front: (x2, b2) => { x2.fillStyle = '#1c1611'; x2.fillRect(b2.x + b2.w / 2 - 2.5, b2.y - 9, 5, 7); } });
+        p.up = true; house(p, mb, { roof: 'gx', L: { ...L, wall: 'logs', col: '#8a6a44', plinth: 0 }, door: 0, win: 0, sideWin: 1, seed: 12, roofKind: 'shingle', roofCol: '#6a4d32', front: (x2, b2) => { x2.fillStyle = '#1c1611'; x2.fillRect(b2.x + b2.w / 2 - 2.5, b2.y - 9, 5, 7); } });
+        p.up = false;
         line(x, mb.x + mb.w + KX * 16 + 2, mb.y - KY * 16 - 2, W - 10, base + 1, PAL.wood, 1.4); // tail pole
         meta.mill = [mb.x + mb.w / 2, mb.y - mb.h + 6, Math.min(W, H) * 0.52];
       } else {
         // a stone tower mill with a cap
         const cx = W * 0.36, bw = W * 0.44, th = H * 0.8, by = base - 2;
+        meta.plan?.push({ x: cx - bw / 2, y: by, w: bw, d: 0, h: th, kind: 'stone', round: bw / 2 });
         x.save(); path(x, [cx - bw / 2, by, cx - bw / 2 + 4.5, by - th, cx + bw / 2 - 4.5, by - th, cx + bw / 2, by]); x.clip();
         masonry(x, cx - bw / 2, by - th, bw, th, L.turf ? '#a5957c' : '#b9b3a5', 12); cylinder(x, cx - bw / 2, by - th, bw, th); footing(x, cx - bw / 2, by, bw, 12);
         x.restore();
@@ -1212,4 +1225,145 @@ export function drawBuilding(p: Painter, type: string, variant = 'h') {
       break;
     }
   }
+}
+
+// ------------------------------------------------------------------------------------ construction sites
+const TIMBER = '#b08a56', TIMBER_D = '#7d5a34';
+/** Screen point of plan position (u, d, z) on a plan part. */
+const pp = (q: PlanPart, u: number, d: number, z: number): [number, number] => q.v ? [q.x + u, q.y - d - z] : [q.x + u + KX * d, q.y - KY * d - z];
+/** The ground outline of a part. */
+function groundOf(q: PlanPart): number[] {
+  if (q.round) { const o: number[] = [], cx = q.x + q.w / 2, r = q.round; for (let i = 0; i < 16; i++) { const a = (i / 16) * 6.283; o.push(cx + Math.cos(a) * r, q.y - r * 0.26 + Math.sin(a) * r * 0.26); } return o; }
+  return [...pp(q, 0, 0, 0), ...pp(q, q.w, 0, 0), ...pp(q, q.w, q.d, 0), ...pp(q, 0, q.d, 0)];
+}
+/** Trace the walls of a part up to height z (front face and right-hand side, and the gable when `gable`). */
+function wallsOf(x: Ctx, q: PlanPart, z: number, gable = false, withTop = false) {
+  if (q.round) { x.rect(q.x, q.y - z, q.w, z + 1); return; }
+  if (q.v) { x.rect(q.x, q.y - q.d - z, q.w, q.d + z); return; }
+  const f = [...pp(q, 0, 0, 0), ...pp(q, q.w, 0, 0), ...pp(q, q.w, 0, z), ...pp(q, 0, 0, z)];
+  const sd = [...pp(q, q.w, 0, 0), ...pp(q, q.w, q.d, 0), ...pp(q, q.w, q.d, z), ...pp(q, q.w, 0, z)];
+  const top = [...pp(q, 0, 0, z), ...pp(q, q.w, 0, z), ...pp(q, q.w, q.d, z), ...pp(q, 0, q.d, z)];
+  for (const pts of withTop ? [f, sd, top] : [f, sd]) { x.moveTo(pts[0], pts[1]); for (let i = 2; i < pts.length; i += 2) x.lineTo(pts[i], pts[i + 1]); x.closePath(); }
+  if (gable && q.r && z >= q.h) {
+    const r = q.r, g = q.roof === 'gx' ? [...pp(q, q.w, 0, q.h), ...pp(q, q.w, q.d / 2, q.h + r), ...pp(q, q.w, q.d, q.h)] : q.roof === 'gd' ? [...pp(q, 0, 0, q.h), ...pp(q, q.w / 2, 0, q.h + r), ...pp(q, q.w, 0, q.h)] : q.roof === 'shed' ? [...pp(q, q.w, 0, q.h), ...pp(q, q.w, q.d, q.h + r), ...pp(q, q.w, q.d, q.h)] : null;
+    if (g) { x.moveTo(g[0], g[1]); x.lineTo(g[2], g[3]); x.lineTo(g[4], g[5]); x.closePath(); }
+  }
+}
+/** The bare rafters of a part's roof, ridge and battens. */
+function rafters(x: Ctx, q: PlanPart) {
+  const r = q.r ?? 0, h = q.h, L = (a: [number, number], b: [number, number], c = TIMBER, w = 0.9) => line(x, a[0], a[1], b[0], b[1], c, w);
+  if (!q.roof || q.round || q.v || r <= 0) return;
+  const step = 4;
+  if (q.roof === 'gx') {
+    for (let u = 0; u <= q.w + 0.1; u += step) L(pp(q, u, q.d, h), pp(q, u, q.d / 2, h + r), TIMBER_D);
+    for (let u = 0; u <= q.w + 0.1; u += step) L(pp(q, u, 0, h), pp(q, u, q.d / 2, h + r));
+    for (const t of [0.35, 0.7]) L(pp(q, -1, (q.d / 2) * t, h + r * t), pp(q, q.w + 1, (q.d / 2) * t, h + r * t), '#c9a56a', 0.7);
+    L(pp(q, -1, q.d / 2, h + r), pp(q, q.w + 1, q.d / 2, h + r), TIMBER_D, 1.4);
+  } else if (q.roof === 'gd') {
+    for (let d = q.d; d >= -0.1; d -= step) { L(pp(q, 0, d, h), pp(q, q.w / 2, d, h + r), TIMBER_D); L(pp(q, q.w, d, h), pp(q, q.w / 2, d, h + r)); }
+    for (const t of [0.35, 0.7]) L(pp(q, q.w * (1 - t / 2), -1, h + r * t), pp(q, q.w * (1 - t / 2), q.d + 1, h + r * t), '#c9a56a', 0.7);
+    L(pp(q, q.w / 2, -1, h + r), pp(q, q.w / 2, q.d + 1, h + r), TIMBER_D, 1.4);
+  } else if (q.roof === 'shed') {
+    for (let u = 0; u <= q.w + 0.1; u += step) L(pp(q, u, 0, h), pp(q, u, q.d, h + r));
+  } else {
+    const hr = q.roof === 'pyr' ? q.w / 2 : Math.min(q.w / 2, q.d / 2) * 0.9, A = pp(q, hr, q.d / 2, h + r), B = pp(q, q.w - hr, q.d / 2, h + r);
+    L(pp(q, 0, q.d, h), A, TIMBER_D); L(pp(q, q.w, q.d, h), B, TIMBER_D);
+    for (let u = step; u < q.w; u += step) L(pp(q, u, 0, h), pp(q, Math.min(Math.max(u, hr), q.w - hr), q.d / 2, h + r));
+    for (let d = step; d < q.d; d += step) L(pp(q, q.w, d, h), B);
+    L(pp(q, 0, 0, h), A, TIMBER_D, 1.3); L(pp(q, q.w, 0, h), B, TIMBER_D, 1.3); L(A, B, TIMBER_D, 1.4);
+  }
+}
+/** Scaffolding along the front and right-hand side of a part, up to height z. */
+function scaffold(x: Ctx, q: PlanPart, z: number, seed: number) {
+  if (q.v) return;
+  const poles: [number, number][] = [];
+  if (q.round) { for (let i = 0; i <= 3; i++) poles.push([q.x - 1 + (q.w + 2) * (i / 3), q.y + 1.5 + Math.sin((i / 3) * Math.PI) * q.round * 0.26]); }
+  else {
+    const n = Math.max(1, Math.round(q.w / 12));
+    for (let i = 0; i <= n; i++) { const [px, py] = pp(q, (q.w * i) / n, -2.2, 0); poles.push([px, py]); }
+    const m = Math.max(1, Math.round(q.d / 14));
+    for (let i = 1; i <= m; i++) { const [px, py] = pp(q, q.w + 2.2, (q.d * i) / m, 0); poles.push([px, py]); }
+  }
+  const top = z + 5;
+  for (const [px, py] of poles) { line(x, px, py, px, py - top - hash(seed, px) * 2, '#a98450', 1.2); x.fillStyle = 'rgba(255,255,255,0.18)'; x.fillRect(px - 0.6, py - top, 0.4, top); }
+  for (let lz = 7; lz <= top - 2; lz += 8) {
+    x.strokeStyle = '#8f6c3e'; x.lineWidth = 0.9; x.beginPath();
+    poles.forEach(([px, py], i) => { if (i) x.lineTo(px, py - lz); else x.moveTo(px, py - lz); }); x.stroke();
+    // boards on the topmost working level
+    if (lz + 8 > top - 2) { x.strokeStyle = '#c29a5e'; x.lineWidth = 1.6; x.beginPath(); poles.forEach(([px, py], i) => { if (i) x.lineTo(px, py - lz + 0.8); else x.moveTo(px, py - lz + 0.8); }); x.stroke(); }
+  }
+  // a ladder against the first bay
+  if (poles.length > 1) { const [ax, ay] = poles[0], bx = ax + 4; line(x, ax + 1, ay, ax + 2.4, ay - top + 3, '#c9a56a', 0.8); line(x, bx + 1, ay, bx + 2.4, ay - top + 3, '#c9a56a', 0.8); for (let k = 3; k < top - 3; k += 3) { const t = k / top; line(x, ax + 1 + t * 1.4, ay - k, bx + 1 + t * 1.4, ay - k, '#c9a56a', 0.6); } }
+}
+/** A stack of sawn timber and a pile of dressed stone, and the tools of the site. */
+function stores(x: Ctx, px: number, by: number, stone: boolean, seed: number) {
+  ell(x, px + 8, by + 0.6, 10, 2, 'rgba(0,0,0,0.18)');
+  for (let i = 0; i < 4; i++) { rrect(x, px + (i % 2) * 1.2, by - 2.6 - i * 2.2, 15, 2.2, 0.4, i % 2 ? '#c49a62' : '#b08a56'); x.fillStyle = 'rgba(0,0,0,0.2)'; x.fillRect(px + 13 + (i % 2) * 1.2, by - 2.6 - i * 2.2, 2, 2.2); }
+  line(x, px + 2, by, px + 2, by - 11, TIMBER_D, 0.8);
+  if (stone) for (let i = 0; i < 6; i++) { const r = i < 3 ? 0 : i < 5 ? 1 : 2, c = i < 3 ? i : i < 5 ? i - 3 : 0; box3(x, px + 19 + c * 4.4 + r * 2.2, by - r * 3, 4, 3, '#a9a49a', seed + i); }
+}
+function box3(x: Ctx, px: number, by: number, w: number, h: number, col: string, seed: number) {
+  x.fillStyle = shade(col, (hash(seed, 3) - 0.5) * 0.16); x.fillRect(px, by - h, w, h);
+  x.fillStyle = shade(col, 0.18); x.fillRect(px, by - h - 1.2, w, 1.2); x.fillStyle = shade(col, -0.3); x.fillRect(px + w, by - h - 0.6, 1, h + 0.6);
+}
+/**
+ * A building site in three stages. 0: the plan of the actual building staked out with string,
+ * trenches dug and the first footings laid, timber and stone stacked. 1: footings done, the lower
+ * courses up, the timber frame standing and scaffolding along the walls. 2: the walls complete
+ * and the bare rafters on, the roof going on from the eaves.
+ */
+export function constructionSite(x: Ctx, full: HTMLCanvasElement, plan: PlanPart[], stage: number, W: number, H: number, top: number, seed: number) {
+  const base = top + H - 3, parts = plan.filter((q) => !q.up);
+  const stone = parts.some((q) => q.kind === 'stone');
+  // trodden, muddy ground over the plot, fading out at its edge
+  for (let i = 0; i < 6; i++) { const cx = W * (0.2 + hash(seed + i, 3) * 0.6), cy = top + H * (0.3 + hash(seed + i, 4) * 0.55), r = Math.min(W, H) * (0.22 + hash(i, seed) * 0.12); const g = x.createRadialGradient(cx, cy, 0, cx, cy, r); g.addColorStop(0, 'rgba(96,72,44,0.32)'); g.addColorStop(1, 'rgba(96,72,44,0)'); x.fillStyle = g; x.fillRect(cx - r, cy - r, r * 2, r * 2); }
+  for (let i = 0; i < W * H * 0.02; i++) { const t = hash(i, seed + 5); x.fillStyle = t > 0.7 ? 'rgba(200,170,110,0.55)' : t > 0.4 ? 'rgba(150,140,124,0.5)' : 'rgba(60,44,26,0.35)'; x.fillRect(4 + hash(i, 7) * (W - 8), top + 4 + hash(7, i) * (H - 8), t > 0.7 ? 2 : 1.2, 0.8); }
+  // trenches along every wall, then string lines on stakes
+  for (const q of parts) {
+    const g = groundOf(q);
+    x.save(); path(x, g); x.strokeStyle = 'rgba(58,40,22,0.75)'; x.lineWidth = stage ? 3.4 : 2.6; x.stroke(); x.restore();
+    if (stage === 0) {
+      x.strokeStyle = 'rgba(245,236,210,0.85)'; x.lineWidth = 0.45; path(x, g.map((v, i) => v + (i % 2 ? -1.6 : 0))); x.stroke();
+      const corners = q.round ? [0, 4, 8, 12].map((k) => [g[k * 2], g[k * 2 + 1]]) : [0, 1, 2, 3].map((k) => [g[k * 2], g[k * 2 + 1]]);
+      for (const [sx, sy] of corners) { line(x, sx, sy + 0.5, sx, sy - 4.2, '#9a7446', 1.1); x.fillStyle = '#e8dcc0'; x.fillRect(sx - 0.6, sy - 4.6, 1.2, 0.9); }
+      // the first footing stones along the front
+      if (!q.v) { const n = Math.floor((q.round ? q.w : q.w) / 4.4 * 0.5); for (let i = 0; i < n; i++) { const [fx, fy] = q.round ? [q.x + 1 + i * 4.4, q.y + 0.5] : pp(q, 0.3 + i * 4.4, 0, 0); box3(x, fx, fy + 0.6, 4, 1.8, '#a39e93', seed + i); } }
+    }
+  }
+  if (stage === 0) { stores(x, W * 0.52, base + 1, stone, seed); line(x, W * 0.24, base - 1, W * 0.28, base - 13, '#6b4a2b', 1.3); rrect(x, W * 0.24 - 1.8, base - 2, 3.6, 4.2, 0.8, '#8d9299'); return; }
+  // the footings, all round
+  for (const q of parts) {
+    if (q.v) { box3(x, q.x, q.y, q.w, 3, '#9e998e', seed); continue; }
+    x.save(); x.beginPath(); wallsOf(x, q, 3); x.clip(); masonry(x, q.x - 2, q.y - KY * q.d - 6, q.w + KX * q.d + 4, KY * q.d + 8, '#9e998e', seed, 3); x.restore();
+  }
+  // the walls as far as they have risen, drawn from the finished building
+  x.save(); x.beginPath();
+  const risen = (q: PlanPart) => stage === 1 ? q.h * (q.kind === 'stone' ? 0.42 : 0.2) : q.h;
+  for (const q of parts) wallsOf(x, q, stage === 2 && !q.roof ? q.h + 6 : risen(q), stage === 2, stage === 2 && !q.roof);
+  x.clip(); x.drawImage(full, 0, 0, W, H + top); x.restore();
+  // the open tops of walls still rising: the hollow inside, the fresh course catching the light
+  if (stage === 1) for (const q of parts) {
+    const z = risen(q);
+    if (q.v) { x.fillStyle = 'rgba(70,58,46,0.9)'; x.fillRect(q.x + 2, q.y - q.d - z, q.w - 4, q.d); continue; }
+    if (q.round) { ell(x, q.x + q.w / 2, q.y - z - q.round * 0.26, q.round, q.round * 0.26, '#a39e93'); ell(x, q.x + q.w / 2, q.y - z - q.round * 0.26, q.round - 2.4, q.round * 0.26 - 1, '#3e342a'); continue; }
+    const t = 2.2, top4 = (i: number) => [...pp(q, i, i, z), ...pp(q, q.w - i, i, z), ...pp(q, q.w - i, q.d - i, z), ...pp(q, i, q.d - i, z)];
+    poly(x, top4(0), q.kind === 'stone' ? '#b3ad a2'.replace(' ', '') : '#9a7a52'); poly(x, top4(t), '#3e342a');
+  }
+  if (stage === 1) {
+    // the timber frame of the wooden parts: posts, plates and braces
+    for (const q of parts) {
+      if (q.kind !== 'wood' || q.round || q.v) continue;
+      const n = Math.max(2, Math.round(q.w / 8)), m = Math.max(1, Math.round(q.d / 10));
+      const post = (u: number, d: number) => { const a = pp(q, u, d, 0), b = pp(q, u, d, q.h); line(x, a[0], a[1], b[0], b[1], d > 0 ? TIMBER_D : TIMBER, 1.3); };
+      for (let i = 0; i <= m; i++) post(q.w, (q.d * i) / m);
+      for (let i = 0; i <= n; i++) post((q.w * i) / n, 0);
+      post(0, q.d);
+      const P = (u: number, d: number, z: number) => pp(q, u, d, z), Ln = (a: [number, number], b: [number, number], c = TIMBER, w = 1.2) => line(x, a[0], a[1], b[0], b[1], c, w);
+      Ln(P(0, 0, q.h), P(q.w, 0, q.h)); Ln(P(q.w, 0, q.h), P(q.w, q.d, q.h), TIMBER_D); Ln(P(0, 0, q.h), P(0, q.d, q.h), TIMBER_D); Ln(P(0, q.d, q.h), P(q.w, q.d, q.h), TIMBER_D);
+      Ln(P(0, 0, q.h * 0.2), P(q.w / n, 0, q.h * 0.85), TIMBER, 0.9); Ln(P(q.w, 0, q.h * 0.2), P(q.w - q.w / n, 0, q.h * 0.85), TIMBER, 0.9);
+    }
+  } else for (const q of parts) rafters(x, q);
+  // scaffolding against the walls that are still going up
+  for (const q of parts) if (q.kind === 'stone' || q.h > 18 || stage === 1) scaffold(x, q, stage === 1 ? q.h * (q.kind === 'stone' ? 0.42 : 1) : q.h, seed);
+  stores(x, W * 0.55, base + 1.5, stone && stage === 1, seed + 1);
 }
