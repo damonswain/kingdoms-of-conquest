@@ -51,7 +51,7 @@ export interface DrawOpts {
   animate: boolean;
 }
 
-interface Fx { kind: string; x: number; y: number; t: number; rank?: number; utype?: string; color?: string; face?: number; a?: number }
+interface Fx { kind: string; x: number; y: number; t: number; rank?: number; utype?: string; color?: string; face?: number; a?: number; civ?: string }
 interface Particle { x: number; y: number; z: number; vx: number; vy: number; vz: number; life: number; max: number; color: string; size: number; grav: number; puff?: boolean }
 interface Chunk { c: HTMLCanvasElement; used: number; sig: number }
 
@@ -224,7 +224,7 @@ export class Renderer {
   addEvent(e: GEvent, now: number, g?: Game) {
     if (e.t === 'fx') {
       const color = e.owner !== undefined && e.owner >= 0 && g ? g.s.players[e.owner]?.color : '#888888';
-      this.fx.push({ kind: e.kind, x: e.x, y: e.y, t: now, rank: e.rank, utype: e.utype, color, face: e.face });
+      this.fx.push({ kind: e.kind, x: e.x, y: e.y, t: now, rank: e.rank, utype: e.utype, color, face: e.face, civ: e.owner !== undefined && e.owner >= 0 && g ? g.s.players[e.owner]?.civ : '' });
       if (this.fx.length > 400) this.fx.splice(0, 100);
       if (e.kind === 'rubble' && e.btype && g && BUILDINGS[e.btype] && !BUILDINGS[e.btype].wall && !BUILDINGS[e.btype].walkable) {
         const c = BUILDINGS[e.btype], pl = g.s.players[e.owner ?? 0], x = Math.round(e.x - c.w / 2), y = Math.round(e.y - c.h / 2);
@@ -998,7 +998,7 @@ export class Renderer {
       // a short fall (hit, knees go, topple, hit the ground), then he lies still and fades
       const df = gfx.unitAnim === 0 ? 4 : age < 0.09 ? 0 : age < 0.2 ? 1 : age < 0.32 ? 2 : age < 0.44 ? 3 : 4;
       if (UNITS[e.utype].cls !== 'siege' && age > 0.3) { const bx = x + (left ? 1 : -1) * ts * 0.12; ctx.fillStyle = 'rgba(110,24,24,0.5)'; ctx.beginPath(); ctx.ellipse(bx, y, ts * Math.min(0.42, 0.12 + (age - 0.3) * 0.3), ts * 0.13, 0, 0, 6.3); ctx.fill(); }
-      this.blitUnit(unitStrip(e.utype, e.color ?? '#888888', e.rank ?? 0, 'death', '', false), e.utype, df, x, y, k, left);
+      this.blitUnit(unitStrip(e.utype, e.color ?? '#888888', e.rank ?? 0, 'death', '', false, e.civ ?? ''), e.utype, df, x, y, k, left);
       ctx.globalAlpha = 1;
     }
 
@@ -1381,7 +1381,7 @@ export class Renderer {
     }
     if (!bs) return;
     const left = u.face < 0;
-    this.hidden.push({ img: unitStrip(u.type, color, u.rank, strip, tool, false), type: u.type, frame, x, y, left, color, bs });
+    this.hidden.push({ img: unitStrip(u.type, color, u.rank, strip, tool, false, u.owner >= 0 ? g.s.players[u.owner].civ : ''), type: u.type, frame, x, y, left, color, bs });
   }
 
   /**
@@ -1444,7 +1444,7 @@ export class Renderer {
     const ctx = this.ctx, gfx = this.gfx, k = ts / TILE;
     const cfg = UNITS[u.type];
     const x = sx(u.px + (u.x - u.px) * alpha), y = sy(yy);
-    const color = u.owner >= 0 ? colors[u.owner] : '#888888';
+    const color = u.owner >= 0 ? colors[u.owner] : '#888888', civ = u.owner >= 0 ? g.s.players[u.owner].civ : '';
     const sel = o.selected.has(u.id);
     const r = unitRadius(u.type) * ts;
     const small = ts < 13;
@@ -1491,13 +1491,13 @@ export class Renderer {
         // squared up to the enemy: guard, and wind up just before the blow lands
         if (full) { strip = 'attack'; frame = cd > 0 && cd < windupTime(u.type) ? 1 : 0; }
       } else if (full && cfg.cls !== 'animal' && cfg.cls !== 'siege' && (Math.floor(now * 1.3 + u.id * 0.37) & 1)) frame = 1; // standing easy: a slow breath
-      const baked = bake ? unitStripShadowed(u.type, color, u.rank, strip, tool, gfx.vetFx, u.face < 0) : null;
+      const baked = bake ? unitStripShadowed(u.type, color, u.rank, strip, tool, gfx.vetFx, u.face < 0, civ) : null;
       if (baked) { const G = unitGeom(u.type), cw = G.w * SS; ctx.drawImage(baked, frame * cw, 0, cw, G.h * SS, x - (u.face < 0 ? G.w - G.fx : G.fx) * k, y - G.fy * k, G.w * k, G.h * k); }
       else {
         if (bake) ctx.drawImage(shadowBlob(), x - r * 1.35, y - r * 0.66, r * 3.6, r * 1.5); // no room in the cell for it
         // what the villager carries home
         if (carrying) { const cs = 12 * k; ctx.drawImage(carrySprite(u.carryKind!), x - u.face * 7 * k - cs / 2, y - 24 * k, cs, cs); }
-        this.blitUnit(unitStrip(u.type, color, u.rank, strip, tool, gfx.vetFx), u.type, frame, x, y, k, u.face < 0);
+        this.blitUnit(unitStrip(u.type, color, u.rank, strip, tool, gfx.vetFx, civ), u.type, frame, x, y, k, u.face < 0);
       }
       this.behind(g, u, yy, x, y, k, color, strip, tool, frame);
       // dust kicked up by cavalry at speed

@@ -77,12 +77,33 @@ export function windupTime(type: string): number {
   return w === 'bow' || w === 'longbow' ? 0.55 : w === 'crossbow' ? 0.42 : UNITS[type]?.cls === 'siege' ? 0.6 : 0.3;
 }
 
+type Helm = 'none' | 'hat' | 'cap' | 'kettle' | 'nasal' | 'great' | 'horned' | 'hood' | 'coif' | 'spangen' | 'bascinet';
+/**
+ * How a civilization's soldiers differ from another's, keyed by the owner's civ. The unit type
+ * (weapon, armour, silhouette) and the faction colour stay dominant; these are the second read:
+ * shield shape and emblem, helmet style, hair and beard, and the trim on shield rims and collars.
+ */
+interface CivLook {
+  /** replaces kite and heater shields (round shields stay round) */
+  shield?: 'kite' | 'round' | 'heater';
+  emblem: 'cross' | 'lily' | 'eagle' | 'quarters';
+  trim: string; hair: string; beard: 0 | 1 | 2;
+  helm?: Partial<Record<Helm, Helm>>;
+}
+const CIV_LOOKS: Record<string, CivLook> = {
+  english: { emblem: 'cross', trim: '#f1ece0', hair: '#6b4a2c', beard: 0 },
+  french: { shield: 'heater', emblem: 'lily', trim: '#e6c35a', hair: '#2e2118', beard: 0, helm: { nasal: 'bascinet', kettle: 'bascinet', coif: 'bascinet' } },
+  hre: { emblem: 'eagle', trim: '#1f1b17', hair: '#86653a', beard: 1, helm: { nasal: 'kettle', cap: 'kettle' } },
+  vikings: { shield: 'round', emblem: 'quarters', trim: '#8a6a44', hair: '#d8b25a', beard: 2, helm: { nasal: 'spangen', kettle: 'spangen', cap: 'spangen', coif: 'spangen' } },
+};
+const civLook = (civ: string): CivLook => CIV_LOOKS[civ] ?? CIV_LOOKS.english;
+
 interface Look {
   mount?: 'light' | 'war' | 'royal' | 'scout'; robe?: boolean; big?: boolean;
   weapon: 'sword' | 'long' | 'spear' | 'pike' | 'bow' | 'longbow' | 'crossbow' | 'axe' | 'greataxe' | 'staff' | 'lance' | 'none';
   shield?: 'kite' | 'round' | 'heater';
   armor: 'cloth' | 'leather' | 'mail' | 'plate';
-  helm: 'none' | 'hat' | 'cap' | 'kettle' | 'nasal' | 'great' | 'horned' | 'hood' | 'coif';
+  helm: Helm;
   quiver?: boolean; fur?: boolean;
 }
 const LOOKS: Record<string, Look> = {
@@ -336,7 +357,7 @@ function weapon(x: Ctx, kind: string, hx: number, hy: number, a: number, metal: 
 interface HorsePose { t: number; pitch: number; fold: number; lie: boolean; breath: number }
 
 /** Returns the saddle point so the rider rides with the horse. */
-function drawHorse(x: Ctx, kind: string, color: string, rank: number, rc: string, H: HorsePose): [number, number] {
+function drawHorse(x: Ctx, kind: string, color: string, rank: number, rc: string, H: HorsePose, C: CivLook): [number, number] {
   const hc = kind === 'scout' ? '#9a7850' : kind === 'royal' ? '#ece6d8' : kind === 'war' ? '#3f3632' : '#6f4e35';
   const dk = shade(hc, -0.34), lt = shade(hc, 0.16), mane = kind === 'royal' ? '#cfc6b2' : shade(hc, -0.5);
   const UL = 5.4, LL = 5.8;
@@ -397,7 +418,9 @@ function drawHorse(x: Ctx, kind: string, color: string, rank: number, rc: string
     const sw = H.t >= 0 ? Math.sin(H.t) * 0.8 : 0;
     x.fillStyle = color; x.beginPath(); x.moveTo(-10.8, -4); x.lineTo(8, -4); x.lineTo(9 + sw, 5.4); x.lineTo(4.4 + sw, 7.2); x.lineTo(-0.8 + sw, 5.4); x.lineTo(-6 + sw, 7.2); x.lineTo(-11.8 + sw, 5.4); x.closePath(); x.fill();
     x.fillStyle = shade(color, -0.3); x.beginPath(); x.moveTo(-11.5, 2); x.lineTo(8.8, 2); x.lineTo(9 + sw, 5.4); x.lineTo(4.4 + sw, 7.2); x.lineTo(-0.8 + sw, 5.4); x.lineTo(-6 + sw, 7.2); x.lineTo(-11.8 + sw, 5.4); x.closePath(); x.fill();
-    x.fillStyle = 'rgba(255,255,255,0.75)'; x.fillRect(-4.6, -1.6, 1.3, 4.6); x.fillRect(-6.4, -0.1, 4.9, 1.3);
+    // the civilization's device on the flank
+    if (C.emblem === 'lily' || C.emblem === 'eagle') { x.save(); x.translate(-4, 0.8); x.scale(0.62, 0.62); emblem(x, C.emblem, 4, 6); x.restore(); }
+    else { x.fillStyle = C.emblem === 'cross' ? 'rgba(255,255,255,0.75)' : C.trim; x.fillRect(-4.6, -1.6, 1.3, 4.6); x.fillRect(-6.4, -0.1, 4.9, 1.3); }
     if (kind === 'royal') { x.fillStyle = '#f3e7b8'; x.fillRect(-10.8, -4, 18.8, 1.2); }
     if (rank >= 2) { x.fillStyle = rc; x.fillRect(-10.8, -4, 18.8, 1.3); }
     if (rank >= 3) { x.fillStyle = rc; x.fillRect(-11.6, 4.6, 20.4, 0.9); }
@@ -412,8 +435,9 @@ function drawHorse(x: Ctx, kind: string, color: string, rank: number, rc: string
   return [-0.5 * Math.cos(p) + 5 * Math.sin(p), by - 0.5 * Math.sin(p) - 5 * Math.cos(p)];
 }
 
-function drawMan(x: Ctx, type: string, color: string, rank: number, P: ManPose, tool: string) {
-  const L = LOOKS[type] ?? LOOKS.militia;
+function drawMan(x: Ctx, type: string, color: string, rank: number, P: ManPose, tool: string, civ = '') {
+  const C = civLook(civ), L0 = LOOKS[type] ?? LOOKS.militia;
+  const L: Look = { ...L0, helm: C.helm?.[L0.helm] ?? L0.helm, shield: L0.shield && L0.shield !== 'round' && C.shield ? C.shield : L0.shield };
   const rc = rank > 0 ? RANK_COLORS[rank] : '';
   const metal = rank > 0 ? shade(rc, 0.12) : '#cfd4da';
   const dark = shade(color, -0.36);
@@ -491,6 +515,7 @@ function drawMan(x: Ctx, type: string, color: string, rank: number, P: ManPose, 
     }
     if (type === 'villager') { x.fillStyle = '#b89a6a'; x.fillRect(-2.3, top + 3.2, 4.6, -top - 3.4); }
     if (L.fur) { x.fillStyle = '#5a4634'; x.beginPath(); x.ellipse(0, top + 1, 5.8, 2.3, 0, 0, 6.3); x.fill(); }
+    if (rank < 2) { x.fillStyle = C.trim; x.fillRect(-3.2, top + 0.1, 6.4, 0.8); } // the collar in the civilization's trim
     x.fillStyle = '#3a2a1a'; x.fillRect(-4.1, -2.6, 8.2, 1.3); // belt
     x.fillStyle = rank > 0 ? rc : '#c9a24a'; x.fillRect(-0.8, -2.8, 1.6, 1.7); // buckle
     if (rank >= 1) { x.fillStyle = rc; x.fillRect(-4.5, 1.8, 9, 0.8); } // hem in the rank metal
@@ -501,16 +526,26 @@ function drawMan(x: Ctx, type: string, color: string, rank: number, P: ManPose, 
   }
   // shield on the off arm: always the faction colour, rimmed in the rank metal
   if (L.shield && P.two === 0 && !P.noWeapon) {
-    const sx = oH[0] - 0.6, sy = oH[1] + 0.6, rim = rank > 0 ? rc : '#e9e4d8';
+    const sx = oH[0] - 0.6, sy = oH[1] + 0.6, rim = rank > 0 ? rc : C.trim;
     x.save(); x.translate(sx, sy); x.scale(0.9, 0.9);
-    if (L.shield === 'round') { circ(x, 0, 0, 5, rim); circ(x, 0, 0, 3.9, color); circ(x, 0, 0, 1.3, rank > 0 ? rc : '#c9ced4'); x.fillStyle = 'rgba(0,0,0,0.18)'; x.beginPath(); x.arc(0, 0, 3.9, -1.2, 1.6); x.fill(); }
-    else {
+    if (L.shield === 'round') {
+      const big = C.emblem === 'quarters' ? 5.6 : 5; // the broad painted shield of the north
+      circ(x, 0, 0, big, rim); circ(x, 0, 0, big - 1.1, color);
+      if (C.emblem === 'quarters') { x.fillStyle = shade(color, -0.42); x.beginPath(); x.moveTo(0, 0); x.arc(0, 0, big - 1.1, -1.57, 0); x.closePath(); x.moveTo(0, 0); x.arc(0, 0, big - 1.1, 1.57, 3.14); x.closePath(); x.fill(); }
+      circ(x, 0, 0, 1.4, rank > 0 ? rc : '#c9ced4');
+      x.fillStyle = 'rgba(0,0,0,0.18)'; x.beginPath(); x.arc(0, 0, big - 1.1, -1.2, 1.6); x.fill();
+    } else {
       const w = L.shield === 'heater' ? 5 : 4.4, h = L.shield === 'kite' ? 8 : 6.4;
-      poly(x, [-w, -5, w, -5, w, 1.2, 0, h, -w, 1.2], rim);
-      poly(x, [-w + 1.1, -3.9, w - 1.1, -3.9, w - 1.1, 0.8, 0, h - 1.7, -w + 1.1, 0.8], color);
-      x.fillStyle = 'rgba(255,255,255,0.85)'; x.fillRect(-0.55, -3.4, 1.1, h + 0.6); x.fillRect(-w + 1.6, -1.6, w * 2 - 3.2, 1.1);
+      if (C.shield === 'heater') { // a rounded heater with curved sides
+        x.fillStyle = rim; x.beginPath(); x.moveTo(-w, -5); x.lineTo(w, -5); x.lineTo(w, 0); x.quadraticCurveTo(w, h - 2, 0, h); x.quadraticCurveTo(-w, h - 2, -w, 0); x.closePath(); x.fill();
+        x.fillStyle = color; x.beginPath(); x.moveTo(-w + 1.1, -3.9); x.lineTo(w - 1.1, -3.9); x.lineTo(w - 1.1, 0); x.quadraticCurveTo(w - 1.1, h - 3, 0, h - 1.5); x.quadraticCurveTo(-w + 1.1, h - 3, -w + 1.1, 0); x.closePath(); x.fill();
+      } else {
+        poly(x, [-w, -5, w, -5, w, 1.2, 0, h, -w, 1.2], rim);
+        poly(x, [-w + 1.1, -3.9, w - 1.1, -3.9, w - 1.1, 0.8, 0, h - 1.7, -w + 1.1, 0.8], color);
+      }
+      emblem(x, C.emblem, w, h);
       x.fillStyle = 'rgba(0,0,0,0.18)'; x.beginPath(); x.moveTo(0, -3.9); x.lineTo(w - 1.1, -3.9); x.lineTo(w - 1.1, 0.8); x.lineTo(0, h - 1.7); x.fill();
-      if (rank > 0) circ(x, 0, -1.1, 1.1, rc);
+      if (rank > 0) circ(x, 0, C.emblem === 'cross' ? -1.1 : -2.8, 1.1, rc);
     }
     x.restore();
   }
@@ -518,7 +553,7 @@ function drawMan(x: Ctx, type: string, color: string, rank: number, P: ManPose, 
   const hcx = 0.5, hcy = shY - 3.9;
   x.fillStyle = shade(SKIN, -0.18); x.fillRect(hcx - 1.2, hcy + 2, 2.4, 2.2); // neck
   x.save(); x.translate(hcx, hcy); x.scale(HEAD_R / 3.7, HEAD_R / 3.7);
-  helm(x, L, color, rank, rc, type);
+  helm(x, L, color, rank, rc, type, C);
   x.restore();
   // pauldrons mark every veteran
   if (rank > 0 && !L.robe) { circ(x, -4.3, shY + 1.4, 2.3, rc); circ(x, 4.3, shY + 1.4, 2.3, rc); circ(x, -4.7, shY + 0.8, 0.8, shade(rc, 0.55)); }
@@ -545,7 +580,9 @@ function drawMan(x: Ctx, type: string, color: string, rank: number, P: ManPose, 
 }
 
 /** Head and helmet, centred on the origin at the old head size (radius 3.7). */
-function helm(x: Ctx, L: Look, color: string, rank: number, rc: string, type: string) {
+function helm(x: Ctx, L: Look, color: string, rank: number, rc: string, type: string, C: CivLook) {
+  const open = L.helm !== 'great' && L.helm !== 'hood' && L.helm !== 'coif' && L.helm !== 'bascinet';
+  if (open && C.beard === 2) { x.fillStyle = C.hair; x.beginPath(); x.ellipse(-2.6, 2, 1.9, 3.4, 0.25, 0, 6.3); x.fill(); } // long hair down the back
   circ(x, 0, 0, 3.7, SKIN);
   x.fillStyle = 'rgba(120,70,40,0.22)'; x.beginPath(); x.arc(0, 0, 3.7, -0.3, 1.9); x.lineTo(0.6, 0.6); x.fill(); // jaw in shade
   if (L.helm !== 'great') { circ(x, 1.7, -0.2, 0.6, '#2a1d14'); if (L.helm !== 'coif') line(x, 0.8, 1.9, 2.4, 1.8, 'rgba(90,50,30,0.7)', 0.5); }
@@ -559,8 +596,19 @@ function helm(x: Ctx, L: Look, color: string, rank: number, rc: string, type: st
     case 'kettle': x.fillStyle = helmCol; x.beginPath(); x.arc(0, -1.2, 3.7, 3.14, 6.28); x.fill(); x.beginPath(); x.ellipse(0, -1.2, 5.9, 1.5, 0, 0, 6.3); x.fill(); x.fillStyle = 'rgba(255,255,255,0.3)'; x.fillRect(-2.4, -4.2, 1.3, 2); break;
     case 'nasal': x.fillStyle = helmCol; x.beginPath(); x.arc(0, -0.6, 4.1, 3.0, 6.42); x.fill(); x.fillRect(1.5, -1.2, 1.1, 3.8); x.fillStyle = 'rgba(255,255,255,0.3)'; x.fillRect(-2.6, -3.9, 1.3, 2.2); break;
     case 'great': rrect(x, -4.2, -4.7, 8.4, 8.7, 2.1, helmCol); x.fillStyle = '#1e2227'; x.fillRect(-0.4, -1.8, 4.3, 1.2); x.fillStyle = 'rgba(255,255,255,0.32)'; x.fillRect(-3.1, -3.6, 1.4, 5.6); x.fillStyle = 'rgba(0,0,0,0.25)'; x.fillRect(1.2, -0.2, 0.8, 3.6); break;
+    case 'spangen': // a ribbed dome with spectacle guards round the eyes
+      x.fillStyle = helmCol; x.beginPath(); x.arc(0, -0.5, 4, 3.0, 6.42); x.fill();
+      x.strokeStyle = helmCol; x.lineWidth = 0.9; x.beginPath(); x.arc(1.7, -0.1, 1.1, 0, 6.3); x.stroke(); x.fillRect(2.7, -1.2, 0.9, 2.6);
+      line(x, 0, -4.4, 0.6, -0.9, 'rgba(0,0,0,0.25)', 0.6); x.fillStyle = 'rgba(255,255,255,0.3)'; x.fillRect(-2.5, -3.6, 1.2, 2); break;
+    case 'bascinet': // a pointed dome over a mail hood that frames the face
+      x.fillStyle = shade(helmCol, -0.12); x.beginPath(); x.arc(-0.2, 0.2, 4.3, 1.6, 7.2); x.fill(); circ(x, 1.3, 0.4, 2.3, SKIN); circ(x, 1.8, 0, 0.55, '#2a1d14');
+      x.fillStyle = helmCol; x.beginPath(); x.moveTo(-3.9, -1); x.quadraticCurveTo(-3.4, -4.6, 0.6, -6.6); x.quadraticCurveTo(3.4, -4.2, 3.9, -1.2); x.closePath(); x.fill();
+      x.fillStyle = 'rgba(255,255,255,0.3)'; x.fillRect(-2.4, -3.8, 1.1, 2.4); break;
     case 'horned': x.fillStyle = rank > 0 ? rc : '#80868d'; x.beginPath(); x.arc(0, -0.6, 4.1, 3.14, 6.28); x.fill(); x.strokeStyle = '#ece5d2'; x.lineWidth = 1.6; x.beginPath(); x.moveTo(-3.6, -2.2); x.quadraticCurveTo(-7.4, -3.4, -6.2, -7.4); x.stroke(); x.beginPath(); x.moveTo(3.6, -2.2); x.quadraticCurveTo(7.4, -3.4, 6.2, -7.4); x.stroke(); line(x, -1.6, 2.2, 2.6, 3.6, '#8a5a34', 2.2); break;
   }
+  if (open && C.beard === 2) poly(x, [-0.4, 1.4, 3.6, 1.3, 3.2, 3.6, 1.4, 5.6, -0.6, 3.6], C.hair); // a full beard
+  else if (open && C.beard === 1) { poly(x, [0.6, 2.2, 3.4, 1.8, 2.8, 3.8, 1.2, 4], C.hair); }
+  else if (open && L.helm !== 'none' && L.helm !== 'hat') { x.fillStyle = C.hair; x.fillRect(-3.6, 0.2, 1.4, 1.8); } // hair below the helmet's rim
   if (rank > 0 && (L.helm === 'none' || L.helm === 'hood' || L.helm === 'hat')) { x.strokeStyle = rc; x.lineWidth = 1.3; x.beginPath(); x.arc(0, -0.2, 4, 3.5, 5.9); x.stroke(); }
   // plume and crest
   if (rank === 3 || type === 'royalKnight') {
@@ -573,8 +621,23 @@ function helm(x: Ctx, L: Look, color: string, rank: number, rc: string, type: st
   }
 }
 
+/** The device on a kite or heater shield (w, h: the shield's half width and point). */
+function emblem(x: Ctx, kind: CivLook['emblem'], w: number, h: number) {
+  if (kind === 'lily') { // a gold lily: three petals on a band
+    const c = '#f2d36b';
+    x.fillStyle = c; x.beginPath(); x.ellipse(0, -1.2, 0.9, 2.2, 0, 0, 6.3); x.fill();
+    x.beginPath(); x.ellipse(-1.9, -0.6, 0.7, 1.6, -0.7, 0, 6.3); x.fill(); x.beginPath(); x.ellipse(1.9, -0.6, 0.7, 1.6, 0.7, 0, 6.3); x.fill();
+    x.fillRect(-2.2, 0.6, 4.4, 0.8); x.beginPath(); x.ellipse(0, 2.2, 0.7, 1.1, 0, 0, 6.3); x.fill();
+  } else if (kind === 'eagle') { // a black eagle, wings spread
+    poly(x, [0, -3.2, 0.9, -1.6, 3.6, -2.6, 2.6, 0.4, 0.9, 0.6, 1.4, 3, 0, 2.2, -1.4, 3, -0.9, 0.6, -2.6, 0.4, -3.6, -2.6, -0.9, -1.6], '#1f1b17');
+    circ(x, 0, -2.6, 0.75, '#1f1b17');
+  } else { // a white cross
+    x.fillStyle = 'rgba(255,255,255,0.85)'; x.fillRect(-0.55, -3.4, 1.1, h + 0.6); x.fillRect(-w + 1.6, -1.6, w * 2 - 3.2, 1.1);
+  }
+}
+
 /** A rider and his horse. */
-function drawRider(x: Ctx, type: string, color: string, rank: number, strip: string, f: number, tool: string) {
+function drawRider(x: Ctx, type: string, color: string, rank: number, strip: string, f: number, tool: string, civ: string) {
   const L = LOOKS[type];
   const rc = rank > 0 ? RANK_COLORS[rank] : '';
   const H: HorsePose = { t: -1, pitch: 0, fold: 0, lie: false, breath: 0 };
@@ -582,12 +645,12 @@ function drawRider(x: Ctx, type: string, color: string, rank: number, strip: str
   else if (strip === 'attack') H.pitch = [0, -0.05, 0.04, 0.03, 0][f];
   else if (strip === 'death') { H.pitch = [-0.14, 0.16, 0.05, 0, 0][f]; H.fold = [0, 0.55, 1, 0, 0][f]; H.lie = f >= 3; }
   const P = poseFor(L, weaponOf(L, tool), strip, f, true);
-  const [sx, sy] = drawHorse(x, L.mount!, color, rank, rc, H);
+  const [sx, sy] = drawHorse(x, L.mount!, color, rank, rc, H, civLook(civ));
   x.save();
   if (strip === 'death' && f >= 3) { x.translate(4, 5); } // thrown clear, lying in front of the horse
   else if (strip === 'death' && f === 2) { x.translate(sx - 3, sy + 6); P.seat = false; P.noWeapon = true; P.rot = -1.0; P.drop = 2; P.ra = 0.5; P.rk = 0.9; P.la = 0.3; P.lk = 0.6; }
   else { x.translate(sx, sy); if (strip === 'death' && f === 1) x.rotate(0.22); }
-  drawMan(x, type, color, rank, P, tool);
+  drawMan(x, type, color, rank, P, tool, civ);
   x.restore();
 }
 
@@ -669,28 +732,28 @@ function drawAnimal(x: Ctx, type: string, strip: string, f: number) {
   x.restore();
 }
 
-function drawUnitFrame(x: Ctx, type: string, color: string, rank: number, strip: string, f: number, tool: string) {
+function drawUnitFrame(x: Ctx, type: string, color: string, rank: number, strip: string, f: number, tool: string, civ = '') {
   const cls = UNITS[type]?.cls;
   if (cls === 'animal') drawAnimal(x, type, strip, f);
   else if (cls === 'siege') drawSiege(x, type, color, rank, strip, f);
-  else if (LOOKS[type]?.mount) drawRider(x, type, color, rank, strip, f, tool);
-  else { const L = LOOKS[type] ?? LOOKS.militia; drawMan(x, type, color, rank, poseFor(L, weaponOf(L, tool), strip, f, false), tool); }
+  else if (LOOKS[type]?.mount) drawRider(x, type, color, rank, strip, f, tool, civ);
+  else { const L = LOOKS[type] ?? LOOKS.militia; drawMan(x, type, color, rank, poseFor(L, weaponOf(L, tool), strip, f, false), tool, civ); }
 }
 
 /**
  * One strip of a unit's frames, facing right (mirror it for left). Built on first use.
  * strip: 'base' | 'attack' | 'death' | a work strip ('w:chop' …). tool: what a villager holds.
  */
-export function unitStrip(type: string, color: string, rank: number, strip: string, tool = '', glow = true): HTMLCanvasElement {
-  const key = `us|${type}|${color}|${rank}|${strip}|${tool}|${glow && rank === 3}`;
+export function unitStrip(type: string, color: string, rank: number, strip: string, tool = '', glow = true, civ = ''): HTMLCanvasElement {
+  const key = `us|${type}|${color}|${rank}|${strip}|${tool}|${glow && rank === 3}|${civ}`;
   let c = cache.get(key);
   if (c) return c;
-  c = buildStrip(type, color, rank, strip, tool, glow);
+  c = buildStrip(type, color, rank, strip, tool, glow, civ);
   cache.set(key, c);
   stripBytes += c.width * c.height * 4;
   return c;
 }
-function buildStrip(type: string, color: string, rank: number, strip: string, tool: string, glow: boolean): HTMLCanvasElement {
+function buildStrip(type: string, color: string, rank: number, strip: string, tool: string, glow: boolean, civ: string): HTMLCanvasElement {
   let c: HTMLCanvasElement;
   const G = unitGeom(type), n = STRIP_FRAMES[strip] ?? 1;
   const tl = strip.startsWith('w:') ? WORK[strip].tool : tool;
@@ -699,7 +762,7 @@ function buildStrip(type: string, color: string, rank: number, strip: string, to
     x.save();
     x.beginPath(); x.rect(f * G.w, 0, G.w, G.h); x.clip();
     x.translate(f * G.w + G.fx, G.fy);
-    drawUnitFrame(x, type, color, rank, strip, f, tl);
+    drawUnitFrame(x, type, color, rank, strip, f, tl, civ);
     x.restore();
   }
   c = UNITS[type]?.cls === 'animal' ? cv : outline(cv, G, n);
@@ -728,8 +791,8 @@ const shadowFits = new Map<string, boolean>();
  * facings are made together; the plain strip is not kept unless something else asked for it.
  * Null when the shadow does not fit inside the unit's cell (siege engines, animals).
  */
-export function unitStripShadowed(type: string, color: string, rank: number, strip: string, tool: string, glow: boolean, left: boolean): HTMLCanvasElement | null {
-  const key = `uss|${type}|${color}|${rank}|${strip}|${tool}|${glow && rank === 3}`;
+export function unitStripShadowed(type: string, color: string, rank: number, strip: string, tool: string, glow: boolean, left: boolean, civ = ''): HTMLCanvasElement | null {
+  const key = `uss|${type}|${color}|${rank}|${strip}|${tool}|${glow && rank === 3}|${civ}`;
   let c = cache.get(key + (left ? 'L' : 'R'));
   if (c) return c;
   const G = unitGeom(type), [sx, sy, sw, sh] = unitShadowRect(type);
@@ -739,7 +802,7 @@ export function unitStripShadowed(type: string, color: string, rank: number, str
     shadowFits.set(type, fits);
   }
   if (!fits) return null;
-  const plain = cache.get(`us|${type}|${color}|${rank}|${strip}|${tool}|${glow && rank === 3}`) ?? buildStrip(type, color, rank, strip, tool, glow);
+  const plain = cache.get(`us|${type}|${color}|${rank}|${strip}|${tool}|${glow && rank === 3}|${civ}`) ?? buildStrip(type, color, rank, strip, tool, glow, civ);
   const n = Math.round(plain.width / (G.w * S)), blob = shadowBlob();
   for (const lf of [false, true]) {
     const [cv, x] = canvas(G.w * n, G.h);
@@ -796,8 +859,8 @@ function outline(src: HTMLCanvasElement, G: UnitGeom, n: number): HTMLCanvasElem
 }
 
 /** A standing, right-facing picture of a unit for the HUD. */
-export function unitPortrait(type: string, color: string, rank: number): HTMLCanvasElement {
-  const key = `up|${type}|${color}|${rank}`;
+export function unitPortrait(type: string, color: string, rank: number, civ = ''): HTMLCanvasElement {
+  const key = `up|${type}|${color}|${rank}|${civ}`;
   let c = cache.get(key);
   if (c) return c;
   const [cv, x] = canvas(40, 40);
@@ -805,7 +868,7 @@ export function unitPortrait(type: string, color: string, rank: number): HTMLCan
   if (mounted) { x.translate(17, 38.5); x.scale(0.72, 0.72); }
   else if (cls === 'siege' || cls === 'animal') { x.translate(19, 33); x.scale(0.95, 0.95); }
   else { const k = LOOKS[type]?.big ? 0.9 : 1.04; x.translate(18, 38.5); x.scale(k, k); }
-  drawUnitFrame(x, type, color, rank, 'base', 0, '');
+  drawUnitFrame(x, type, color, rank, 'base', 0, '', civ);
   c = cv;
   cache.set(key, c);
   return c;
