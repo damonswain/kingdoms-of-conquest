@@ -145,6 +145,7 @@ export class Renderer {
   private mini: HTMLCanvasElement;
   private miniBase: HTMLCanvasElement;
   private miniBaseAt = -1e9;
+  private miniImg: ImageData | null = null;
   private vw = 800; private vh = 600; private dpr = 1;
   private gfx: GfxSettings = { shadows: true, envAnim: true, particles: true, terrainDetail: 2, unitAnim: 1, fogSmooth: true, vetFx: true };
   alerts: { x: number; y: number; t: number }[] = [];
@@ -1310,13 +1311,15 @@ export class Renderer {
     if (now - this.miniBaseAt > 3) {
       this.miniBaseAt = now;
       const bx = this.miniBase.getContext('2d')!;
-      const img = bx.createImageData(W, H), d = img.data, t = g.map.terrain;
-      const pal: Record<number, [number, number, number]> = { 0: [96, 152, 68], 1: [156, 130, 90], 2: [50, 108, 172], 3: [104, 164, 184], 4: [108, 104, 100], 5: [138, 98, 56], 6: [206, 190, 140] };
+      const img = this.miniImg ??= bx.createImageData(W, H), px = new Uint32Array(img.data.buffer), t = g.map.terrain;
+      const rgb = (r: number, gg: number, b: number) => 0xff000000 | (b << 16) | (gg << 8) | r; // RGBA bytes, little-endian
+      const pal = [rgb(96, 152, 68), rgb(156, 130, 90), rgb(50, 108, 172), rgb(104, 164, 184), rgb(108, 104, 100), rgb(138, 98, 56), rgb(206, 190, 140)];
+      const TREE = rgb(44, 100, 48), GOLD = rgb(242, 197, 49), STONE = rgb(190, 190, 195), tk = s.treeKind, tn = g.tileNode;
       for (let i = 0; i < N; i++) {
         let c = pal[t[i]];
-        if (s.treeKind[i] === 1) c = [44, 100, 48];
-        else if (g.tileNode[i]) { const n = g.nodes.get(g.tileNode[i]); c = n?.type === 'gold' ? [242, 197, 49] : n?.type === 'stone' ? [190, 190, 195] : c; }
-        d[i * 4] = c[0]; d[i * 4 + 1] = c[1]; d[i * 4 + 2] = c[2]; d[i * 4 + 3] = 255;
+        if (tk[i] === 1) c = TREE;
+        else if (tn[i]) { const n = g.nodes.get(tn[i]); c = n?.type === 'gold' ? GOLD : n?.type === 'stone' ? STONE : c; }
+        px[i] = c;
       }
       bx.putImageData(img, 0, 0);
     }
