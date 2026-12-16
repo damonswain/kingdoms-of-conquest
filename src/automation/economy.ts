@@ -6,13 +6,22 @@ import { W, H, RES, type Res } from '../core/types';
 import { UNITS } from '../config/units';
 import { BUILDINGS } from '../config/buildings';
 import { train, give, orderMove } from '../core/commands';
-import { allocate, build, nearestVillager, staffFoundations, repairOne } from '../ai/ai';
+import { marketTrade, hasMarket } from '../diplomacy/diplomacy';
+import { ECONOMY } from '../config/economy';
+import { allocate, build, nearestVillager, staffFoundations, repairOne, findDeposit } from '../ai/ai';
 import { findNodeNear } from '../resources/gathering';
 import { isLand } from '../maps/terrain';
 import { needText } from './budget';
 import { researchKinds } from './research';
 import { ECO_PRESETS, AUTO_CATS } from './state';
 import type { PCtx } from './context';
+
+/** What every advisor together is waiting for, per resource. */
+function wanted(c: PCtx): Record<Res, number> {
+  const out: Record<Res, number> = { food: 0, wood: 0, gold: 0, stone: 0 };
+  for (const r of RES) for (const cat of AUTO_CATS) out[r] += Math.max(c.A.reserved[cat][r], c.A.reservedPrev[cat][r]);
+  return out;
+}
 
 /** The wanted split of the workforce, as positive weights. */
 export function ecoWeights(c: PCtx): Record<Res, number> {
@@ -24,12 +33,11 @@ export function ecoWeights(c: PCtx): Record<Res, number> {
   else {
     // automatic: sensible for the age, then lean towards whatever the advisors are short of
     w = p.age === 0 ? { food: 56, wood: 36, gold: 8, stone: 0 } : p.age === 1 ? { food: 44, wood: 30, gold: 21, stone: 5 } : { food: 37, wood: 26, gold: 29, stone: 8 };
+    const want = wanted(c);
     for (const r of RES) {
-      let want = 0;
-      for (const cat of AUTO_CATS) want += Math.max(A.reserved[cat][r], A.reservedPrev[cat][r]);
-      if (want > p.res[r]) w[r] = Math.max(w[r], 8) * 1.7;
-      else if (p.res[r] > 2500) w[r] *= 0.35;
-      else if (p.res[r] > 1200) w[r] *= 0.65;
+      if (want[r] > p.res[r]) w[r] = Math.max(w[r], 8) * 1.7;
+      // a stockpile nobody is waiting for loses hands smoothly: half at 1,200 spare, a fifth at 3,600
+      else w[r] *= Math.min(1, Math.max(0.15, 800 / (p.res[r] - want[r] + 400)));
     }
   }
   // a stockpile below its minimum reserve always gets extra hands
@@ -63,6 +71,44 @@ function ecoBuildings(g: Game, c: PCtx) {
       build(g, c, 'townCenter', n.x, n.y, 4, 9, nearestVillager(c, home.x, home.y, 4), 1, 'expansion');
     }
   }
+}
+
+/** Keep this much of a resource beyond what the advisors want before calling it surplus. */
+export const SURPLUS = 1000;
+
+/**
+ * Last resort for a resource nobody can gather (no reachable, safe deposit) that the advisors
+ * are waiting for: trade a large surplus for it at a Market, building one if needed. Only
+ * stock beyond every advisor's wants, the reserves and SURPLUS is ever sold, one lot a second,
+ * at the normal market price and fee. Returns a status line, or ''.
+ */
+function tradeForShortfall(g: Game, c: PCtx, failed: Res[]): string {
+  const { A, p } = c, E = A.eco;
+  if (p.age < 1) return '';
+  const want = wanted(c);
+  // short: wanted, and no villager can get any (gold and stone: no reachable, safe deposit known)
+  const none = (r: Res) => failed.includes(r) || ((r === 'gold' || r === 'stone') && !findDeposit(g, c, r));
+  const short = RES.filter((r) => (want[r] > p.res[r] || p.res[r] < E.reserve[r]) && none(r));
+  if (!short.length) return '';
+  const spare = (r: Res) => p.res[r] - want[r] - E.reserve[r] - SURPLUS;
+  const surplus = RES.filter((r) => !short.includes(r) && spare(r) >= ECONOMY.marketLot).sort((a, b) => spare(b) - spare(a));
+  if (!surplus.length) return '';
+  if (!hasMarket(g, p.id)) {
+    if (!E.autoBuild || c.pending.some((b) => b.type === 'market')) return '';
+    return build(g, c, 'market', c.home.x, c.home.y, 4, 16, nearestVillager(c, c.home.x, c.home.y, 2), 1, 'economy') ? 'Building a market to trade surplus' : '';
+  }
+  const need = short[0], from = surplus[0];
+  // gold comes straight from a sale; anything else is bought with gold (from a sale if needed)
+  if (from !== 'gold' && (need === 'gold' || p.res.gold < Math.round(g.s.prices[need] * (1 + ECONOMY.marketFee)))) {
+    if (!c.afford({ [from]: ECONOMY.marketLot }, 'economy', false) || !marketTrade(g, p.id, from, false)) return '';
+  }
+  if (need !== 'gold') {
+    const cost = Math.round(g.s.prices[need] * (1 + ECONOMY.marketFee));
+    if (p.res.gold - want.gold < cost && from !== 'gold') return `Selling surplus ${from} for gold`;
+    if (!c.afford({ gold: cost }, 'economy', false) || !marketTrade(g, p.id, need, true)) return '';
+    return `Buying ${need} with surplus ${from}`;
+  }
+  return `Trading surplus ${from} for gold`;
 }
 
 /** Send an idle, unassigned scout towards unexplored land. */
@@ -114,6 +160,7 @@ export function runEconomy(g: Game, c: PCtx) {
   if (E.autoBuild) ecoBuildings(g, c);
   if (E.autoRepair) repairOne(g, c, (b) => BUILDINGS[b.type].cat === 'eco' || BUILDINGS[b.type].cat === 'mil');
   if (E.autoResearch && !A.research.on) researchKinds(g, c, ['eco'], false);
+  const trading = tradeForShortfall(g, c, failed);
 
   // ---- status ----
   const searching = failed.filter((r) => r === 'gold' || r === 'stone');
@@ -121,6 +168,7 @@ export function runEconomy(g: Game, c: PCtx) {
   if (searching.length && E.scout) exploring = explore(g, c);
   const idle = c.vils.filter((v) => !v.order && !v.queue.length).length;
   if (!c.vils.length && !c.tcs.length) st.text = 'No villagers and no Town Center';
+  else if (trading) st.text = trading;
   else if (searching.length) st.text = `Searching for new ${searching.join(' and ')} deposits${exploring ? ' (scout sent)' : ''}`;
   else if (trained || queued) st.text = 'Training villagers';
   else if (short) st.text = 'Waiting for food to train villagers';

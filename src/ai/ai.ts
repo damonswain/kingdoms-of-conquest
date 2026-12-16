@@ -2,7 +2,7 @@
 // research, ages, armies, retreats and repairs — all through the same command API and
 // with no free resources. Decisions are staggered (each AI thinks on its own timer).
 import { type Game, distRect } from '../core/game';
-import { W, H, type Player, type AIState, type Unit, type Building, type Res, type Cost } from '../core/types';
+import { W, H, type Player, type AIState, type Unit, type Building, type Res, type Cost, type ResNode } from '../core/types';
 import type { AutoCat } from '../automation/state';
 import { UNITS } from '../config/units';
 import { BUILDINGS } from '../config/buildings';
@@ -13,7 +13,7 @@ import { PERSONALITIES, type PersonalityCfg } from '../config/aiPersonalities';
 import { give, placeBuilding, train, research, ageUp, orderMove } from '../core/commands';
 import { canPlace } from '../entities/factory';
 import { buildingMaxHp, garrisonCapacity, isStronghold, unitStats } from '../entities/stats';
-import { findNodeNear, findTreeNear, findFarmNear, gatherOrderFor } from '../resources/gathering';
+import { findNodeNear, findTreeNear, findFarmNear, gatherOrderFor, harvestable } from '../resources/gathering';
 import { trainProblem, techProblem, techCost } from '../systems/buildings';
 import { releaseUnit } from '../healing/garrison';
 import { archerSteps, mansWalls, volleyCapable } from '../combat/volley';
@@ -196,13 +196,60 @@ export function assignGather(g: Game, c: Base, v: Unit, kind: Res): boolean {
     give(g, v, gatherOrderFor(g, { tree: best! })!);
     return true;
   }
-  const n = findNodeNear(g, home.x, home.y, [kind], c.far ? 50 : 22, seen);
+  const n = findDeposit(g, c, kind);
   if (!n) return false;
   if (c.canBuild && dropDist(c, ['miningCamp', 'townCenter'], n.x, n.y) > 6 && !c.pending.some((b) => b.type === 'miningCamp') && p.res.wood >= 100) {
     if (build(g, c, 'miningCamp', n.x, n.y, 2, 6, [v], 0, 'economy')) return true;
   }
   give(g, v, gatherOrderFor(g, { node: n })!);
   return true;
+}
+
+/** How far villagers go for gold and stone: beside the town, or (with `far`) across the map once the near deposits are gone. */
+export const DEPOSIT_NEAR = 22, DEPOSIT_FAR = 95;
+
+/**
+ * No known enemy near (x,y): no hostile building within 18 tiles and no hostile soldier within
+ * 10. With a `seen` mask (the human's advisors) only what the player has seen counts.
+ */
+export function safeSpot(g: Game, pid: number, x: number, y: number, seen: Uint8Array | null): boolean {
+  for (const b of g.s.buildings) {
+    if (b.dead || !g.hostile(pid, b.owner) || (seen && !(b.seen & (1 << pid)))) continue;
+    if (distRect(x, y, b) < 18) return false;
+  }
+  let safe = true;
+  g.forNear(x, y, 10, (u) => {
+    if (!safe || u.dead || u.inside || !g.hostile(pid, u.owner) || !UNITS[u.type].military) return;
+    if (seen && !g.visible[(u.y | 0) * W + (u.x | 0)]) return;
+    safe = false;
+  });
+  return safe;
+}
+
+/**
+ * The gold or stone deposit to work next. Deposits beside a drop-off come first (nearest the
+ * drop-off, then home); when those are worked out, the nearest safe one further afield, where
+ * `assignGather` founds a mining camp. Without `far` only deposits near home are considered.
+ */
+export function findDeposit(g: Game, c: Base, kind: Res): ResNode | null {
+  const { home, seen } = c;
+  const reach = c.far ? DEPOSIT_FAR : DEPOSIT_NEAR;
+  const drops: Building[] = [];
+  for (const t of ['miningCamp', 'townCenter']) for (const b of c.B[t] ?? []) if (!b.dead) drops.push(b);
+  const cand: { n: ResNode; score: number }[] = [];
+  for (const n of g.s.nodes) {
+    if (n.type !== kind || !harvestable(n) || (seen && !seen[n.y * W + n.x])) continue;
+    const dh = Math.hypot(n.x - home.x, n.y - home.y);
+    let dd = 1e9;
+    for (const b of drops) dd = Math.min(dd, distRect(n.x, n.y, b));
+    if (dh > reach && dd > 6) continue;
+    // a deposit by a drop-off is worth a walk of 12 tiles from home; otherwise a camp is needed
+    cand.push({ n, score: dd <= 6 ? dd + dh * 0.25 : 12 + dh });
+  }
+  cand.sort((a, b) => a.score - b.score || a.n.id - b.n.id);
+  // safety is checked lazily, nearest first; a deposit beside our own drop-off is ours already
+  for (const { n, score } of cand.slice(0, 40)) if (score < 12 || safeSpot(g, c.p.id, n.x, n.y, seen)) return n;
+  return null;
 }
 
 /** Give idle villagers work and nudge the workforce towards the wanted split `w` (any positive weights). */
@@ -235,7 +282,9 @@ export function allocate(g: Game, c: Base, w: Record<Res, number>, mem: { lastRe
       const under = o[0], over = o[o.length - 1];
       if (!(deficit(under) >= 2 && deficit(over) <= -2)) break;
       const v = c.vils.find((u) => u.order?.t === 'gather' && u.order.kind === over && u.order.phase !== 2);
-      if (!v || !assignGather(g, c, v, under)) break;
+      if (!v) break;
+      // nothing of that kind to be had: move on to the next shortfall instead of giving up
+      if (!assignGather(g, c, v, under)) { failed.push(under); continue; }
       moved++; counts[under]++; counts[over]--;
     }
   }
