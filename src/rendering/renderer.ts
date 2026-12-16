@@ -710,7 +710,23 @@ export class Renderer {
       this.chunk(g, cx, cy, v.far, performance.now() + Math.min(remaining() - 1, 10));
       if (this.pending) return; // ran out of time part way through
     }
+    // then, a few at a time, the pictures of every building each player can put up, so the
+    // first sight of one (an enemy town coming out of the fog) does not stall a frame
+    if (this.warmFor !== g) {
+      this.warmFor = g; this.warmAt = 0; this.warm = [];
+      for (const p of g.s.players) {
+        if (p.id < 0) continue;
+        for (const [type, cfg] of Object.entries(BUILDINGS)) {
+          const vars = type === 'farm' ? ['f0', 'f1', 'f2', 'f3'] : cfg.wall && !cfg.gate ? ['h', 'v', 'x'] : [''];
+          for (const va of vars) this.warm.push(() => { buildingSprite(type, p.civ, p.color, 0, va); buildingShadow(type, p.civ); });
+        }
+      }
+    }
+    while (this.warmAt < this.warm.length && remaining() > 8) this.warm[this.warmAt++]();
   }
+  private warm: (() => void)[] = [];
+  private warmAt = 0;
+  private warmFor: Game | null = null;
   /** Usual cost of each painting step (ms, near then far), learned as chunks are painted. */
   private stepMs = new Float64Array([3, 3, 3, 3.5, 3.5, 4.5, 3, 3, 3, 1, 1, 3]);
   private stepFrame = -1;
