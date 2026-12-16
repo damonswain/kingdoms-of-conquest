@@ -13,7 +13,7 @@ import { UNITS, unitRadius } from '../config/units';
 import { BUILDINGS } from '../config/buildings';
 import { RANK_COLORS, RANK_NAMES } from '../config/veterans';
 import { unitStats, buildingMaxHp } from '../entities/stats';
-import { unitStrip, unitStripLeft, unitGeom, workFrame, windupTime, WALK0, WALKN, buildingSprite, buildingShadow, buildingMeta, constructionSprite, nodeSprite, treeSprite, groundPlant, carrySprite, shadowBlob, shade, BTOP, SHADOW_PAD, TREE_W, TREE_H, TREE_FOOT } from './sprites';
+import { unitStrip, unitStripLeft, unitStripShadowed, unitGeom, workFrame, windupTime, WALK0, WALKN, buildingSprite, buildingShadow, buildingMeta, constructionSprite, nodeSprite, treeSprite, groundPlant, carrySprite, shadowBlob, shade, BTOP, SHADOW_PAD, TREE_W, TREE_H, TREE_FOOT } from './sprites';
 import { hash2 } from '../core/rng';
 
 export const TILE = 32;
@@ -1055,7 +1055,10 @@ export class Renderer {
     const sel = o.selected.has(u.id);
     const r = unitRadius(u.type) * ts;
     const small = ts < 13;
-    if (gfx.shadows && !small) ctx.drawImage(shadowBlob(), x - r * 1.35, y - r * 0.66, r * 3.6, r * 1.5);
+    const carrying = u.carry >= 1 && !!u.carryKind && u.order?.t === 'gather' && u.order.phase === 2;
+    // the shadow usually comes baked into the strip; drawn apart when something must go between them
+    const bake = gfx.shadows && !small && !sel && o.hover !== u.id && !carrying;
+    if (gfx.shadows && !small && !bake) ctx.drawImage(shadowBlob(), x - r * 1.35, y - r * 0.66, r * 3.6, r * 1.5);
     if (sel) { ctx.strokeStyle = '#ffffff'; ctx.lineWidth = Math.max(1.2, ts * 0.05); ctx.beginPath(); ctx.ellipse(x, y, r * 1.5, r * 0.8, 0, 0, 6.3); ctx.stroke(); }
     else if (o.hover === u.id) { ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.ellipse(x, y, r * 1.5, r * 0.8, 0, 0, 6.3); ctx.stroke(); }
     const ord = u.order;
@@ -1095,10 +1098,14 @@ export class Renderer {
         // squared up to the enemy: guard, and wind up just before the blow lands
         if (full) { strip = 'attack'; frame = cd > 0 && cd < windupTime(u.type) ? 1 : 0; }
       } else if (full && cfg.cls !== 'animal' && cfg.cls !== 'siege' && (Math.floor(now * 1.3 + u.id * 0.37) & 1)) frame = 1; // standing easy: a slow breath
-      const img = unitStrip(u.type, color, u.rank, strip, tool, gfx.vetFx);
-      // what the villager carries home
-      if (u.carry >= 1 && u.carryKind && ord?.t === 'gather' && ord.phase === 2) { const cs = 12 * k; ctx.drawImage(carrySprite(u.carryKind), x - u.face * 7 * k - cs / 2, y - 24 * k, cs, cs); }
-      this.blitUnit(img, u.type, frame, x, y, k, u.face < 0);
+      const baked = bake ? unitStripShadowed(u.type, color, u.rank, strip, tool, gfx.vetFx, u.face < 0) : null;
+      if (baked) { const G = unitGeom(u.type), cw = G.w * SS; ctx.drawImage(baked, frame * cw, 0, cw, G.h * SS, x - (u.face < 0 ? G.w - G.fx : G.fx) * k, y - G.fy * k, G.w * k, G.h * k); }
+      else {
+        if (bake) ctx.drawImage(shadowBlob(), x - r * 1.35, y - r * 0.66, r * 3.6, r * 1.5); // no room in the cell for it
+        // what the villager carries home
+        if (carrying) { const cs = 12 * k; ctx.drawImage(carrySprite(u.carryKind!), x - u.face * 7 * k - cs / 2, y - 24 * k, cs, cs); }
+        this.blitUnit(unitStrip(u.type, color, u.rank, strip, tool, gfx.vetFx), u.type, frame, x, y, k, u.face < 0);
+      }
       // dust kicked up by cavalry at speed
       if (full && o.animate && gfx.particles && cfg.cls === 'cavalry' && u.moving && ((this.frame + u.id) % 8 === 0) && this.parts.length < 300) {
         const wx = u.px + (u.x - u.px) * alpha - u.face * 0.32, wy = yy - 0.02;
