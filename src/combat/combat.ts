@@ -76,7 +76,7 @@ export function killUnit(g: Game, t: Unit, src: DamageSource | null) {
   if (t.owner === 0) {
     if (t.rank > 0) {
       g.s.fallen.push({ name: t.name, type: t.type, civ: owner.civ, rank: t.rank, kills: t.kills, lived: g.s.time - t.born, diedAt: g.s.time });
-      g.note(`${t.name}, a veteran ${tc.name}, has fallen.`, 'bad', t.x, t.y);
+      g.push({ t: 'note', msg: `${t.name}, a veteran ${tc.name}, has fallen.`, kind: 'bad', x: t.x, y: t.y, group: 'fallen', rank: t.rank, who: `${t.name} (${tc.name})` });
     }
     g.sfx('death', t.x, t.y);
   }
@@ -114,6 +114,7 @@ export function destroyBuilding(g: Game, b: Building, silent = false) {
   const k = g.s.buildings.indexOf(b);
   if (k >= 0) g.s.buildings.splice(k, 1);
   ejectAll(g, b, true);
+  g.pruneGroups();
   if (!silent) {
     p.stats.lostBuildings++;
     g.push({ t: 'fx', kind: 'rubble', x: b.x + b.w / 2, y: b.y + b.h / 2 });

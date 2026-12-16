@@ -82,10 +82,10 @@ export class Game {
     this.visible = s.visible;
     if (!keep) updateFog(this);
   }
-  /** Drop units that no longer exist from the control groups (they are saved, so they must not grow for ever). */
+  /** Drop units and buildings that no longer exist from the control groups (they are saved, so they must not grow for ever). */
   pruneGroups() {
-    const gs = this.s.groups;
-    for (let i = 0; i < gs.length; i++) { const l = gs[i]; if (l && l.some((id) => !this.units.has(id))) gs[i] = l.filter((id) => this.units.has(id)); }
+    const gs = this.s.groups, has = (id: number) => this.units.has(id) || this.buildings.has(id);
+    for (let i = 0; i < gs.length; i++) { const l = gs[i]; if (l && l.some((id) => !has(id))) gs[i] = l.filter(has); }
   }
   /** Recount completed houses (cheap; done every tick so a loaded save sees the same number). */
   countHouses() {

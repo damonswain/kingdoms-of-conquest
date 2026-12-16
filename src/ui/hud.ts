@@ -24,6 +24,7 @@ import * as cmd from '../core/commands';
 import { AUTO_SYS, SYS_NAMES, isOn, unitMode } from '../automation/index';
 import { ACTION_MAP, activeContexts } from './actions';
 import { keysFor, comboLabel } from './keybinds';
+import { NoteGroups } from './notes';
 
 interface Btn { id: string; label: string; img?: string; glyph?: string; tip: string; why?: string; active?: boolean; tab: string; batch?: boolean; badge?: string; run?: () => void }
 
@@ -84,6 +85,8 @@ export class Hud {
   private autoSig = '';
   private force = true;
   private recent: { msg: string; t: number }[] = [];
+  private groups = new NoteGroups();
+  private fades = new Map<HTMLElement, number>();
   /** Everything that was announced this game (newest last), for the message log. */
   log: { msg: string; kind: string; time: number; x?: number; y?: number }[] = [];
   private tip: HTMLElement;
@@ -116,7 +119,7 @@ export class Hud {
     document.addEventListener('mousemove', (e) => { if (this.tip.style.display === 'block') this.placeTip(e); app.input.trackDrag(); });
   }
 
-  reset() { this.tab = ''; this.cmdSig = ''; this.infoSig = ''; this.autoSig = ''; this.recent = []; this.log = []; $('notes').innerHTML = ''; this.force = true; }
+  reset() { this.tab = ''; this.cmdSig = ''; this.infoSig = ''; this.autoSig = ''; this.recent = []; this.log = []; this.groups.clear(); $('notes').innerHTML = ''; this.force = true; }
   dirty() { this.force = true; }
   setTab(t: string) { this.tab = t; this.dirty(); }
 
@@ -154,21 +157,26 @@ export class Hud {
     this.tip.style.left = x + 'px'; this.tip.style.top = y + 'px';
   }
 
-  note(msg: string, kind = 'info', x?: number, y?: number) {
+  /** Show a message (runs of veteran deaths and promotions share one line, see notes.ts); every message goes into the log. */
+  note(msg: string, kind = 'info', x?: number, y?: number, meta?: { group?: string; rank?: number; who?: string }) {
     const now = performance.now();
     this.recent = this.recent.filter((n) => now - n.t < 2500);
     if (this.recent.some((n) => n.msg === msg)) return; // no spam
     this.recent.push({ msg, t: now });
     this.log.push({ msg, kind, time: this.app.game?.s.time ?? 0, x, y });
     if (this.log.length > 120) this.log.shift();
-    const d = document.createElement('div');
-    d.className = 'note ' + kind;
-    d.textContent = msg;
-    if (x !== undefined && y !== undefined) { d.dataset.x = String(x); d.dataset.y = String(y); d.classList.add('link'); d.title = 'Click to jump there'; }
+    const out = this.groups.add({ msg, kind, x, y, group: meta?.group, rank: meta?.rank, who: meta?.who }, now);
     const box = $('notes');
-    box.appendChild(d);
-    while (box.children.length > 5) box.firstChild!.remove();
-    setTimeout(() => { d.classList.add('fade'); setTimeout(() => d.remove(), 600); }, kind === 'promo' || kind === 'war' ? 8000 : 5000);
+    let d = out.merged ? (box.querySelector(`[data-gid="${out.id}"]`) as HTMLDivElement | null) : null;
+    if (d) { const t = this.fades.get(d); if (t !== undefined) clearTimeout(t); d.classList.remove('fade'); }
+    else { d = document.createElement('div'); d.dataset.gid = String(out.id); }
+    d.className = 'note ' + out.kind;
+    d.textContent = out.text;
+    if (out.x !== undefined && out.y !== undefined) { d.dataset.x = String(out.x); d.dataset.y = String(out.y); d.classList.add('link'); d.title = 'Click to jump there'; }
+    box.appendChild(d); // a merged line moves down to the newest place
+    while (box.children.length > 5) { const f = box.firstChild as HTMLElement; this.groups.close(Number(f.dataset.gid)); f.remove(); }
+    const el = d;
+    this.fades.set(el, window.setTimeout(() => { el.classList.add('fade'); this.fades.delete(el); setTimeout(() => { if (el.classList.contains('fade')) { this.groups.close(Number(el.dataset.gid)); el.remove(); } }, 600); }, out.kind === 'promo' || out.kind === 'war' ? 8000 : 5000));
   }
 
   private topClick(e: MouseEvent) {

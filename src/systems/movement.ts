@@ -88,9 +88,11 @@ export function goTo(g: Game, u: Unit, tx: number, ty: number, step: number) {
  * One step towards (tx,ty) through a crowd: straight on if that does not push into someone,
  * otherwise a sidestep to one side or the other; if every way is taken, wait. Used by melee
  * soldiers closing in on their target, so the ones behind flow round the fighters to free
- * places on the ring instead of shoving into their backs. Returns false when it had to wait.
+ * places on the ring instead of shoving into their backs. `room` is the share of the usual
+ * spacing a step must keep from others (less lets a blocked soldier press closer). Returns
+ * false when it had to wait.
  */
-export function crowdStep(g: Game, u: Unit, tx: number, ty: number, step: number, ignore: number): boolean {
+export function crowdStep(g: Game, u: Unit, tx: number, ty: number, step: number, ignore: number, room = 0.85): boolean {
   const dx = tx - u.x, dy = ty - u.y, d = Math.hypot(dx, dy);
   if (d < 1e-6) return true;
   const ux = dx / d, uy = dy / d, ru = unitRadius(u.type), side = u.id & 1 ? 1 : -1, len = Math.min(step, d);
@@ -98,7 +100,7 @@ export function crowdStep(g: Game, u: Unit, tx: number, ty: number, step: number
   let k = 0;
   g.forNear(u.x, u.y, 1.2, (v) => {
     if (v === u || v.id === ignore || k >= NB_MAX) return;
-    const m = 0.85 * SPACE * (ru + unitRadius(v.type));
+    const m = room * SPACE * (ru + unitRadius(v.type));
     const ox = u.x - v.x, oy = u.y - v.y;
     if (ox * ox + oy * oy > (m + len) * (m + len)) return;
     nbX[k] = v.x; nbY[k] = v.y; nbM[k] = m; nbD[k] = ox * ox + oy * oy; k++;

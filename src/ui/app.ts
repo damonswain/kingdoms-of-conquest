@@ -9,7 +9,7 @@ import { Input } from './input';
 import { Menus } from './menus';
 import { saveGame } from '../save/storage';
 import { KeyStore } from './keybinds';
-import { ACTION_MAP, builtinProfiles } from './actions';
+import { ACTION_MAP, builtinProfiles, groupMembers } from './actions';
 
 export interface UISettings {
   healthBars: string; edgeScroll: boolean; showFps: boolean;
@@ -147,10 +147,10 @@ export class App {
   recallGroup(n: number, add: boolean) {
     const g = this.game;
     if (!g) return;
-    const ids = (g.s.groups[n] ?? []).filter((id) => { const u = g.units.get(id); return u && !u.dead && !u.inside; });
+    const ids = groupMembers(g, n);
     if (!ids.length) { this.note(`Control group ${n} is empty.`, 'info'); return; }
     const now = performance.now();
-    if (!add && this.lastGroup.n === n && now - this.lastGroup.t < 400) { const u = g.units.get(ids[0])!; this.centerOn(u.x, u.y); }
+    if (!add && this.lastGroup.n === n && now - this.lastGroup.t < 400) { const u = g.units.get(ids[0]), b = g.buildings.get(ids[0]); if (u) this.centerOn(u.x, u.y); else if (b) this.centerOn(b.x + b.w / 2, b.y + b.h / 2); }
     this.lastGroup = { n, t: now };
     this.select(add ? [...new Set([...this.sel, ...ids])] : ids);
   }
@@ -244,7 +244,7 @@ export class App {
     const span = Math.max(this.vw, this.vh) / ts;
     for (const e of ev) {
       switch (e.t) {
-        case 'note': this.hud.note(e.msg, e.kind, e.x, e.y); break;
+        case 'note': this.hud.note(e.msg, e.kind, e.x, e.y, e); break;
         case 'sfx': {
           const global = e.x === 0 && e.y === 0;
           const d = global ? 0 : Math.hypot(e.x - this.cam.x, e.y - this.cam.y) / span;

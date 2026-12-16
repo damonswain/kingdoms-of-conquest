@@ -17,7 +17,7 @@ export function applyRank(g: Game, u: Unit, rank: number, announce: boolean) {
     u.fx = g.s.time;
     g.push({ t: 'fx', kind: 'promo', x: u.x, y: u.y, rank });
     if (u.owner === 0) {
-      g.note(`${u.name} (${UNITS[u.type].name}) has been promoted to ${RANK_NAMES[rank]}!`, 'promo', u.x, u.y);
+      g.push({ t: 'note', msg: `${u.name} (${UNITS[u.type].name}) has been promoted to ${RANK_NAMES[rank]}!`, kind: 'promo', x: u.x, y: u.y, group: 'promo', rank, who: `${u.name} (${UNITS[u.type].name})` });
       g.sfx('promo', u.x, u.y);
     }
   }

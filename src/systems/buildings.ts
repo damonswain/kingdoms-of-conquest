@@ -108,7 +108,7 @@ function spawnTrained(g: Game, b: Building, q: QItem) {
   if (b.rallyMode === 'army' || (q.auto && A.army.joinArmy && !b.rallyMode)) u.auto = 'army';
   else if (b.rallyMode === 'def') { u.auto = 'def'; u.postX = hasRally ? rx : u.x; u.postY = hasRally ? ry : u.y; }
   else if (b.rallyMode === 'group' && b.rallyGroup !== undefined) {
-    const grp = (g.s.groups[b.rallyGroup] = (g.s.groups[b.rallyGroup] ?? []).filter((id) => g.units.has(id)));
+    const grp = (g.s.groups[b.rallyGroup] = (g.s.groups[b.rallyGroup] ?? []).filter((id) => g.units.has(id) || g.buildings.has(id)));
     const mates = grp.map((id) => g.units.get(id)).filter((m): m is Unit => !!m && !m.dead && !m.inside);
     grp.push(u.id);
     if (mates.length) { let cx = 0, cy = 0; for (const m of mates) { cx += m.x; cy += m.y; } cx /= mates.length; cy /= mates.length; u.order = { t: 'move', x: cx, y: cy, gx: cx, gy: cy }; }

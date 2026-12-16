@@ -7,6 +7,7 @@ import { give } from '../src/core/commands';
 import { moveDirect } from '../src/systems/movement';
 import { W, type Unit } from '../src/core/types';
 import type { Game } from '../src/core/game';
+import { setSystem } from '../src/automation/index';
 
 const tc = (g: Game) => g.s.buildings.find((b) => b.owner === 0 && b.type === 'townCenter')!;
 const open = (g: Game, x: number, y: number, r: number) => { for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) if (g.blocked[(y + dy) * W + x + dx]) return false; return true; };
@@ -177,5 +178,46 @@ describe('gatherers keep working', () => {
     for (let i = 0; i < 20; i++) { moveDirect(g, u, c.x + 3.5, c.y + 0.5, 0.2); ys.push(u.y); }
     expect(u.stuck).toBeGreaterThan(6);
     expect(Math.abs(ys[19] - ys[5])).toBeLessThan(1e-9); // settled, not oscillating
+  });
+});
+
+describe('gatherers spread out', () => {
+  /** Working villagers per source and per standing tile. */
+  function crowding(g: Game, vs: Unit[]) {
+    const src = new Map<number, number>(), tile = new Map<number, number>();
+    for (const u of vs) {
+      const o = u.order;
+      if (o?.t !== 'gather' || o.phase !== 1) continue;
+      const k = o.ty * W + o.tx, t = (u.y | 0) * W + (u.x | 0);
+      src.set(k, (src.get(k) ?? 0) + 1); tile.set(t, (tile.get(t) ?? 0) + 1);
+    }
+    return { most: Math.max(0, ...src.values()), shared: [...tile.values()].filter((n) => n > 1).reduce((a, b) => a + b, 0) };
+  }
+  it('six villagers sent to one tree work it two at a time, each from its own tile', () => {
+    const g = testGame();
+    const p = g.s.players[0];
+    const t = findTreeNear(g, p.startX, p.startY, 40)!;
+    const vs: Unit[] = [];
+    for (let i = 0; i < 6; i++) { const f = g.nearestFree(t.x + 3, t.y + 3, 0, 8)!; vs.push(spawnUnit(g, 'villager', 0, f.x, f.y)); }
+    for (const u of vs) give(g, u, gatherOrderFor(g, { tree: t })!);
+    let worst = 0, shared = 0;
+    for (let s = 0; s < 120; s++) { run(g, 1); if (s > 30) { const c = crowding(g, vs); worst = Math.max(worst, c.most); shared += c.shared; } }
+    expect(worst).toBeLessThanOrEqual(2);
+    expect(shared / 90).toBeLessThan(0.5);
+    expect(vs.every(gathering)).toBe(true);
+  });
+  it('the planner spreads new miners over the tiles of a deposit', () => {
+    const g = testGame();
+    g.s.auto.eco.preset = 'gold'; g.s.auto.eco.trainVillagers = false;
+    const p = g.s.players[0];
+    for (let i = 0; i < 9; i++) { const f = g.nearestFree(p.startX + 3, p.startY + 3, 0, 8)!; spawnUnit(g, 'villager', 0, f.x, f.y); }
+    setSystem(g, 'eco', true);
+    run(g, 90);
+    const vs = g.s.units.filter((u) => u.owner === 0 && u.type === 'villager');
+    const miners = vs.filter((u) => u.order?.t === 'gather' && u.order.kind === 'gold');
+    expect(miners.length).toBeGreaterThanOrEqual(4);
+    const per = new Map<number, number>();
+    for (const u of miners) { const n = (u.order as { node: number }).node; per.set(n, (per.get(n) ?? 0) + 1); }
+    expect(Math.max(...per.values())).toBeLessThanOrEqual(3);
   });
 });
