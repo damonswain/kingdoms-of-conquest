@@ -10,9 +10,9 @@ import { CIVS } from '../config/civilizations';
 import { RANK_COLORS } from '../config/veterans';
 
 import { type Ctx, S, canvas, shade, mix, line, circ, ell, rrect, poly, hash, masonry } from './materials';
-import { BTOP, drawBuilding, type BuildingMeta } from './buildingArt';
+import { BTOP, btop, drawBuilding, constructionSite, fireSpots, ruin, type BuildingMeta } from './buildingArt';
 
-export { shade, BTOP };
+export { shade, BTOP, btop };
 export type { BuildingMeta };
 
 const cache = new Map<string, HTMLCanvasElement>();
@@ -828,28 +828,32 @@ const metas = new Map<string, BuildingMeta>();
 /** How far a building's shadow canvas reaches past the right-hand edge of its footprint (logical pixels). */
 export const SHADOW_PAD = 72;
 const SHADOW_SHEAR = 0.6, SHADOW_FLAT = 0.2;
+/** How far this building type's shadow canvas reaches past its footprint: enough for the shadow of its highest point. */
+export function shadowPad(type: string): number { const cfg = BUILDINGS[type]; return Math.max(SHADOW_PAD, Math.ceil(SHADOW_SHEAR * (btop(type) + cfg.h * 32))); }
 
 function paint(type: string, civId: string, color: string, variant: string, age: number): { cv: HTMLCanvasElement; meta: BuildingMeta; shadow: HTMLCanvasElement } {
-  const cfg = BUILDINGS[type];
+  const cfg = BUILDINGS[type], BTOP = btop(type);
   const w = cfg.w * 32, h = cfg.h * 32, base = BTOP + h - 3;
   const [ground, g] = canvas(w, h + BTOP);
   const [body, x] = canvas(w, h + BTOP);
-  const meta: BuildingMeta = { flags: [], smoke: [], mill: null };
-  drawBuilding({ x, g, civ: CIVS[civId] ?? CIVS.english, color, meta, W: w, H: h, base, age }, type, variant);
+  const meta: BuildingMeta = { flags: [], smoke: [], mill: null, plan: [] };
+  drawBuilding({ x, g, civ: CIVS[civId] ?? CIVS.english, color, meta, W: w, H: h, base, age, top: BTOP }, type, variant);
+  meta.fire = fireSpots(meta.plan ?? []);
   // the cast shadow: the structure's silhouette laid over to the right along the ground
-  const [shadow, sx] = canvas(w + SHADOW_PAD, h + BTOP, 1);
+  const pad = shadowPad(type);
+  const [shadow, sx] = canvas(w + pad, h + BTOP, 1);
   if (!cfg.walkable) {
     sx.save();
     sx.transform(1, 0, -SHADOW_SHEAR, SHADOW_FLAT, SHADOW_SHEAR * base, base * (1 - SHADOW_FLAT));
     sx.drawImage(body, 0, 0, w, h + BTOP);
     sx.restore();
-    sx.globalCompositeOperation = 'source-in'; sx.fillStyle = '#0b0d14'; sx.fillRect(0, 0, w + SHADOW_PAD, h + BTOP);
+    sx.globalCompositeOperation = 'source-in'; sx.fillStyle = '#0b0d14'; sx.fillRect(0, 0, w + pad, h + BTOP);
   }
   g.setTransform(1, 0, 0, 1, 0, 0); g.drawImage(body, 0, 0);
   return { cv: ground, meta, shadow };
 }
 
-/** The shadow a finished building throws on the ground. Draw it at the sprite's origin, SHADOW_PAD wider, before any building. */
+/** The shadow a finished building throws on the ground. Draw it at the sprite's origin, `shadowPad(type)` wider, before any building. */
 export function buildingShadow(type: string, civId: string, variant = '', age = 2): HTMLCanvasElement {
   const key = `bs|${type}|${civId}|${variant}|${age}`;
   let c = cache.get(key);
@@ -868,26 +872,34 @@ export function buildingSprite(type: string, civId: string, color: string, damag
   if (c) return c;
   if (damage === 0) {
     const { cv, meta, shadow } = paint(type, civId, color, variant || 'h', age);
-    metas.set(`${type}|${civId}|${age}`, meta);
+    metas.set(`${type}|${civId}|${variant}|${age}`, meta);
     if (!cache.has(`bs|${type}|${civId}|${variant}|${age}`)) cache.set(`bs|${type}|${civId}|${variant}|${age}`, shadow);
     c = cv;
   } else {
     // scorch marks, cracks and holes, clipped to the building's own shape
     const src = buildingSprite(type, civId, color, 0, variant, age);
-    const W = src.width / S, H = src.height / S;
+    const W = src.width / S, H = src.height / S, BTOP = btop(type);
     const [d, x] = canvas(W, H);
     x.drawImage(src, 0, 0, W, H);
     if (!BUILDINGS[type].walkable) {
+      // soot and cracks where the fires are, clipped to the building's own shape; when nearly
+      // ruined, roofs broken open to the charred rafters
+      const spots = buildingMeta(type, civId, age, variant).fire ?? [];
       x.globalCompositeOperation = 'source-atop';
-      const n = damage === 1 ? 5 : 11;
-      for (let i = 0; i < n; i++) {
-        const px = hash(i, type.length) * W, py = BTOP * 0.5 + hash(type.length, i + 3) * (H - BTOP * 0.5), r = 4 + hash(i, 7) * (damage === 1 ? 6 : 10);
-        const g = x.createRadialGradient(px, py, 0, px, py, r); g.addColorStop(0, `rgba(20,14,10,${damage === 1 ? 0.55 : 0.8})`); g.addColorStop(1, 'rgba(20,14,10,0)');
-        x.fillStyle = g; x.fillRect(px - r, py - r, r * 2, r * 2);
+      const n = damage === 1 ? Math.min(2, spots.length) : spots.length;
+      for (let i = 0; i < n + (damage === 1 ? 3 : 8); i++) {
+        const [px, py] = i < n ? spots[i] : [hash(i, type.length) * W, BTOP * 0.5 + hash(type.length, i + 3) * (H - BTOP * 0.5)];
+        const r = (i < n ? 7 : 4) + hash(i, 7) * (damage === 1 ? 5 : 9);
+        const g = x.createRadialGradient(px, py, 0, px, py - r * 0.3, r); g.addColorStop(0, `rgba(20,14,10,${damage === 1 ? 0.6 : 0.85})`); g.addColorStop(1, 'rgba(20,14,10,0)');
+        x.fillStyle = g; x.fillRect(px - r, py - r * 1.4, r * 2, r * 2.4);
         x.strokeStyle = 'rgba(15,10,8,0.7)'; x.lineWidth = 0.8; x.beginPath(); x.moveTo(px, py);
         let cx = px, cy = py; for (let k = 0; k < 4; k++) { cx += (hash(i * 7 + k, 1) - 0.5) * 9; cy += hash(k, i * 5 + 2) * 6; x.lineTo(cx, cy); } x.stroke();
       }
-      if (damage === 2) { x.globalCompositeOperation = 'destination-out'; for (let i = 0; i < 4; i++) { const px = 8 + hash(i, 31) * (W - 16), py = BTOP * 0.4 + hash(41, i) * H * 0.35; x.beginPath(); x.ellipse(px, py, 3 + hash(i, 2) * 4, 2 + hash(2, i) * 3, hash(i, i), 0, 6.3); x.fill(); } }
+      if (damage === 2) for (let i = 0; i < Math.min(3, spots.length); i++) {
+        const [px, py] = spots[i], rw = 4 + hash(i, 2) * 3, rh = 2.6 + hash(2, i) * 2;
+        x.fillStyle = 'rgba(22,14,8,0.92)'; x.beginPath(); x.ellipse(px, py, rw, rh, hash(i, i) - 0.5, 0, 6.3); x.fill();
+        for (let k = -1; k <= 1; k++) line(x, px + k * 2.6 - 1.5, py + rh * 0.8, px + k * 2.6 + 1.5, py - rh * 0.8, '#3b2a1a', 0.9);
+      }
     }
     c = d;
   }
@@ -902,56 +914,48 @@ export function forgetBuildingAge(civId: string, age: number): number {
   let n = 0;
   for (const k of [...cache.keys()]) {
     const f = k.split('|');
-    if ((f[0] === 'b' || f[0] === 'bs' || f[0] === 'c') && f[2] === civId && f[f.length - 1] === String(age) && !(f[0] === 'b' && BUILDINGS[f[1]]?.walkable)) { cache.delete(k); n++; }
+    if ((f[0] === 'b' || f[0] === 'bs' || f[0] === 'c' || f[0] === 'r') && f[2] === civId && f[f.length - 1] === String(age) && !(f[0] === 'b' && BUILDINGS[f[1]]?.walkable)) { cache.delete(k); n++; }
   }
-  for (const k of [...metas.keys()]) if (k.endsWith(`|${civId}|${age}`)) metas.delete(k);
+  for (const k of [...metas.keys()]) { const f = k.split('|'); if (f[1] === civId && f[3] === String(age)) metas.delete(k); }
   return n;
 }
 /** Where a building's flags, chimneys and windmill sails sit (logical sprite pixels). */
-export function buildingMeta(type: string, civId: string, age = 2): BuildingMeta {
+export function buildingMeta(type: string, civId: string, age = 2, variant = ''): BuildingMeta {
   if (BUILDINGS[type].walkable) age = 2;
-  let m = metas.get(`${type}|${civId}|${age}`);
-  if (!m) { buildingSprite(type, civId, '#888888', 0, '', age); m = metas.get(`${type}|${civId}|${age}`)!; }
+  let m = metas.get(`${type}|${civId}|${variant}|${age}`);
+  if (!m) { buildingSprite(type, civId, '#888888', 0, variant, age); m = metas.get(`${type}|${civId}|${variant}|${age}`)!; }
   return m;
 }
 
-/** Construction stages: 0 marked-out foundation · 1 frame and scaffolding · 2 walls up, roof going on. */
-export function constructionSprite(type: string, civId: string, color: string, stage: number, age = 2): HTMLCanvasElement {
-  const key = `c|${type}|${civId}|${color}|${stage}|${age}`;
+/** What is left of a building after it falls (same frame as its sprite). */
+export function ruinSprite(type: string, civId: string, age = 2, variant = ''): HTMLCanvasElement {
+  const key = `r|${type}|${civId}|${variant}|${age}`;
   let c = cache.get(key);
   if (c) return c;
-  const cfg = BUILDINGS[type];
+  const cfg = BUILDINGS[type], BTOP = btop(type), W = cfg.w * 32, H = cfg.h * 32;
+  const [cv, x] = canvas(W, H + BTOP);
+  ruin(x, buildingSprite(type, civId, '#777777', 0, variant, age), buildingMeta(type, civId, age, variant).plan ?? [], W, H, BTOP, type.length * 13 + W);
+  cache.set(key, cv);
+  return cv;
+}
+/** Construction stages: 0 marked-out foundation · 1 frame and scaffolding · 2 walls up, roof going on. */
+export function constructionSprite(type: string, civId: string, color: string, stage: number, age = 2, variant = ''): HTMLCanvasElement {
+  const key = `c|${type}|${civId}|${color}|${stage}|${variant}|${age}`;
+  let c = cache.get(key);
+  if (c) return c;
+  const cfg = BUILDINGS[type], BTOP = btop(type);
   const W = cfg.w * 32, H = cfg.h * 32, base = BTOP + H - 3;
   const [cv, x] = canvas(W, H + BTOP);
-  const full = buildingSprite(type, civId, color, 0, '', age);
+  const full = buildingSprite(type, civId, color, 0, variant, age);
   if (cfg.wall || cfg.walkable) {
     // walls and fields simply rise out of the ground
     const f = [0.3, 0.6, 0.85][stage];
     x.globalAlpha = 0.25; x.drawImage(full, 0, 0, W, H + BTOP); x.globalAlpha = 1;
     x.save(); x.beginPath(); x.rect(0, BTOP + H - (H + BTOP * 0.4) * f, W, (H + BTOP) * f); x.clip(); x.drawImage(full, 0, 0, W, H + BTOP); x.restore();
   } else {
-    // trampled ground and a stone footing
-    x.fillStyle = 'rgba(122,96,62,0.7)'; x.beginPath(); x.roundRect(2, BTOP + 4, W - 4, H - 4, 6); x.fill();
-    x.fillStyle = 'rgba(90,70,45,0.5)'; for (let i = 0; i < 26; i++) x.fillRect(4 + hash(i, 5) * (W - 8), BTOP + 6 + hash(5, i) * (H - 8), 2.4, 1.4);
-    masonry(x, 5, base - 3.5, W - 10, 3.5, '#8f8b82', 2, 3.5); masonry(x, 5, BTOP + 8, W - 10, 3, '#8f8b82', 4, 3); masonry(x, 5, BTOP + 8, 3, H - 12, '#86827a', 6, 3.4); masonry(x, W - 8, BTOP + 8, 3, H - 12, '#86827a', 8, 3.4);
-    for (const [px, py] of [[6, base], [W - 6, base], [6, BTOP + 10], [W - 6, BTOP + 10]]) line(x, px, py, px, py - 7, '#6b4a2b', 1.6);
-    if (stage >= 1) {
-      const f = stage === 1 ? 0.42 : 0.74;
-      x.save(); x.beginPath(); x.rect(0, BTOP + H - (H + BTOP) * f, W, (H + BTOP) * f); x.clip(); x.drawImage(full, 0, 0, W, H + BTOP); x.restore();
-      // scaffolding poles, ledgers and a ladder
-      const topY = BTOP + H - (H + BTOP) * f - 6;
-      x.strokeStyle = '#c9a25a'; x.lineWidth = 1.4;
-      for (let i = 0; i <= Math.max(2, cfg.w); i++) { const px = 4 + (i * (W - 8)) / Math.max(2, cfg.w); x.beginPath(); x.moveTo(px, base + 1); x.lineTo(px, topY); x.stroke(); }
-      x.strokeStyle = '#a8843f'; x.lineWidth = 1.2;
-      for (let yy = base - 9; yy > topY; yy -= 11) { x.beginPath(); x.moveTo(3, yy); x.lineTo(W - 3, yy); x.stroke(); }
-      x.strokeStyle = '#8a6238'; x.lineWidth = 1; x.beginPath(); x.moveTo(W * 0.3, base + 1); x.lineTo(W * 0.3 + 6, topY + 4); x.moveTo(W * 0.3 + 5, base + 1); x.lineTo(W * 0.3 + 11, topY + 4); x.stroke();
-      for (let yy = base - 3; yy > topY + 4; yy -= 4) { const t = (base + 1 - yy) / (base + 1 - topY - 4); x.beginPath(); x.moveTo(W * 0.3 + 6 * t, yy); x.lineTo(W * 0.3 + 5 + 6 * t, yy); x.stroke(); }
-    } else {
-      // string lines, a spade and a pile of timber
-      x.strokeStyle = 'rgba(240,230,200,0.7)'; x.lineWidth = 0.7; x.setLineDash([3, 2]); x.strokeRect(6, BTOP + 10, W - 12, H - 16); x.setLineDash([]);
-      for (let i = 0; i < 3; i++) rrect(x, W * 0.55, base - 3 - i * 3, 12, 2.6, 0.6, i % 2 ? '#9a7446' : '#8a6238');
-      line(x, W * 0.3, base - 2, W * 0.34, base - 14, '#6b4a2b', 1.4); rrect(x, W * 0.3 - 1.8, base - 3, 3.6, 4.4, 0.8, '#8d9299');
-    }
+    // a building site following the plan of the building itself
+    const meta = buildingMeta(type, civId, age, variant);
+    constructionSite(x, full, meta.plan ?? [], stage, W, H, BTOP, type.length * 7 + (variant.charCodeAt(1) || 0));
   }
   cache.set(key, cv);
   return cv;

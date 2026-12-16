@@ -13,10 +13,12 @@ import { UNITS, unitRadius } from '../config/units';
 import { BUILDINGS } from '../config/buildings';
 import { RANK_COLORS, RANK_NAMES } from '../config/veterans';
 import { unitStats, buildingMaxHp } from '../entities/stats';
-import { unitStrip, unitGeom, workFrame, windupTime, WALK0, WALKN, buildingSprite, buildingShadow, buildingMeta, constructionSprite, forgetBuildingAge, nodeSprite, treeSprite, shrubSprite, groundPlant, carrySprite, shadowBlob, shade, BTOP, SHADOW_PAD, TREE_W, TREE_H, TREE_FOOT, unitStripLeft, unitStripShadowed } from './sprites';
+import { unitStrip, unitGeom, workFrame, windupTime, WALK0, WALKN, buildingSprite, buildingShadow, buildingMeta, constructionSprite, ruinSprite, forgetBuildingAge, nodeSprite, treeSprite, shrubSprite, groundPlant, carrySprite, shadowBlob, shade, btop, shadowPad, TREE_W, TREE_H, TREE_FOOT, unitStripLeft, unitStripShadowed } from './sprites';
 import { hash2 } from '../core/rng';
 
 export const TILE = 32;
+/** How long the ruin of a fallen building lies on the ground (game seconds). */
+const RUIN_LIFE = 150;
 /** Which work strip a villager's tool plays, and its moment of impact (the frame the simple setting shows). */
 const WORK_STRIP: Record<string, string> = { hatchet: 'w:chop', pick: 'w:mine', hoe: 'w:hoe', hammer: 'w:build', basket: 'w:pick' };
 const WORK_HIT: Record<string, number> = { 'w:chop': 2, 'w:mine': 2, 'w:hoe': 1, 'w:build': 1, 'w:pick': 1 };
@@ -142,6 +144,8 @@ export class Renderer {
   private fogRE = new Uint8Array(N);
   private fogImg: ImageData | null = null;
   private fx: Fx[] = [];
+  /** Buildings that have fallen: their ruins lie on the ground for a while (game seconds). */
+  private ruins: { type: string; civ: string; age: number; variant: string; x: number; y: number; t: number }[] = [];
   private parts: Particle[] = [];
   /** Arrows in flight last frame, so one that lands can leave a shaft stuck in the ground. */
   private flying = new Map<Projectile, { gen: number; x: number; y: number; a: number }>();
@@ -151,9 +155,23 @@ export class Renderer {
   private fresh = true;
   private depthMap: Uint8Array | null = null;
   private depthOf: Uint8Array | null = null;
+  private woodMap: Uint8Array | null = null;
+  private woodOf: unknown = null;
+  /**
+   * Where woods stand or stood: the map's forest where a tree, stump or sapling was present when
+   * the renderer first saw the game. Felled woods keep their floor; ground cleared before play
+   * (the test battlefield, the space round each start) is open grass.
+   */
+  private woodland(g: Game): Uint8Array {
+    if (this.woodOf === g.map.forest && this.woodMap) return this.woodMap;
+    const f = g.map.forest, k = g.s.treeKind, m = new Uint8Array(N);
+    for (let i = 0; i < N; i++) m[i] = f[i] && k[i] ? 1 : 0;
+    this.woodMap = m; this.woodOf = g.map.forest;
+    return m;
+  }
   /** How deep each tile lies in the original woods: 0 open, 1 edge, 2 next row in, 3 inside. Fixed for a map, so trees keep their size when a neighbour is felled. */
   private forestDepth(g: Game): Uint8Array {
-    const f = g.map.forest as unknown as Uint8Array;
+    const f = this.woodland(g);
     if (this.depthOf === f && this.depthMap) return this.depthMap;
     const d = new Uint8Array(N);
     for (let i = 0; i < N; i++) d[i] = f[i] ? 3 : 0;
@@ -194,13 +212,17 @@ export class Renderer {
     this.gfx = { shadows: u.shadows, envAnim: u.envAnim, particles: u.particles, terrainDetail: u.terrainDetail, unitAnim: u.unitAnim, fogSmooth: u.fogSmooth, vetFx: u.vetFx };
   }
   setView(vw: number, vh: number, dpr: number) { this.vw = vw; this.vh = vh; this.dpr = dpr; }
-  reset() { this.near.clear(); this.far.clear(); this.farDirty.clear(); this.bsig.fill(0); this.bsigAt = -1; this.wornKey = -1; this.worn.fill(0); this.pending = null; this.fogVer = -1; this.fx = []; this.parts = []; this.flying.clear(); this.alerts = []; this.miniBaseAt = -1e9; this.fresh = true; }
+  reset() { this.woodMap = null; this.depthMap = null; this.near.clear(); this.far.clear(); this.farDirty.clear(); this.bsig.fill(0); this.bsigAt = -1; this.wornKey = -1; this.worn.fill(0); this.pending = null; this.fogVer = -1; this.fx = []; this.ruins = []; this.parts = []; this.flying.clear(); this.alerts = []; this.miniBaseAt = -1e9; this.fresh = true; }
 
   addEvent(e: GEvent, now: number, g?: Game) {
     if (e.t === 'fx') {
       const color = e.owner !== undefined && e.owner >= 0 && g ? g.s.players[e.owner]?.color : '#888888';
       this.fx.push({ kind: e.kind, x: e.x, y: e.y, t: now, rank: e.rank, utype: e.utype, color, face: e.face });
       if (this.fx.length > 400) this.fx.splice(0, 100);
+      if (e.kind === 'rubble' && e.btype && g && BUILDINGS[e.btype] && !BUILDINGS[e.btype].wall && !BUILDINGS[e.btype].walkable) {
+        const c = BUILDINGS[e.btype], pl = g.s.players[e.owner ?? 0], x = Math.round(e.x - c.w / 2), y = Math.round(e.y - c.h / 2);
+        if (pl) { this.ruins.push({ type: e.btype, civ: pl.civ, age: pl.age, variant: e.btype === 'house' ? this.houseVariant(g, x, y) : '', x, y, t: g.s.time }); if (this.ruins.length > 40) this.ruins.shift(); }
+      }
       if (!this.gfx.particles) return;
       if (e.kind === 'rubble') this.burst(e.x, e.y, 26, ['#8a7f70', '#6b6258', '#b8a888', '#5a4326'], 3.4, 1.4);
       else if (e.kind === 'impact') this.burst(e.x, e.y, 12, ['#b8a888', '#8a7f70', '#6b6258'], 2.4, 0.8);
@@ -235,7 +257,7 @@ export class Renderer {
   private genBase(g: Game, cx: number, cy: number, far: boolean): ImageData { this.material(g, cx, cy); return this.compose(cx, cy, far); }
   /** The material pass for one chunk, into lowRes. */
   private material(g: Game, cx: number, cy: number, pyFrom = -1, pyTo = BR) {
-    const { terrain, shade: sh, forest } = g.map, worn = this.worn;
+    const { terrain, shade: sh } = g.map, forest = this.woodland(g), worn = this.worn;
     const x0 = cx * CH, y0 = cy * CH;
     const G = CH + 2 * GA;
     const fw = this.gf[0], fs = this.gf[1], fm = this.gf[2], fd = this.gf[3], fa = this.gf[4], ff = this.gf[5], fh = this.gf[6], fn = this.gf[7], fwb = this.gf[8], fdb = this.gf[9];
@@ -483,7 +505,7 @@ export class Renderer {
       }
       if (det <= 0) continue;
       const near = (tt: number) => T(wx - 1, wy) === tt || T(wx + 1, wy) === tt || T(wx, wy - 1) === tt || T(wx, wy + 1) === tt;
-      if (t === T_GRASS && g.map.forest[wy * W + wx]) {
+      if (t === T_GRASS && this.woodland(g)[wy * W + wx]) {
         // the floor of the wood: fallen leaves, ferns, moss and the odd dead branch
         for (let k2 = 0; k2 < (det === 2 ? 9 : 4); k2++) {
           const lx = px + hash2(wx, wy, 140 + k2) * 32, ly = py + hash2(wx, wy, 150 + k2) * 32, q = hash2(wx, wy, 160 + k2);
@@ -867,7 +889,7 @@ export class Renderer {
         if (!ps.some((q) => q.civ === civ && String(q.age) === a)) forgetBuildingAge(civ, +a);
       }
       for (const [t, cfg] of Object.entries(BUILDINGS)) {
-        const variants = cfg.walkable ? ['f0', 'f1', 'f2', 'f3'] : cfg.wall ? ['h', 'v', 'x'] : [''];
+        const variants = cfg.walkable ? ['f0', 'f1', 'f2', 'f3'] : cfg.wall ? ['h', 'v', 'x'] : t === 'house' ? ['p0', 'p1', 'p2', 'p3', 'p0m', 'p1m', 'p2m', 'p3m'] : [''];
         for (const va of variants) this.warmQ.push([t, p.civ, p.color, p.age, va]);
       }
     }
@@ -982,7 +1004,7 @@ export class Renderer {
     // buildings and units, sorted by their base line; up close, trees are woven in row by row
     const list: { y: number; u?: Unit; b?: Building }[] = [];
     for (const b of s.buildings) {
-      if (b.x + b.w < vx0 - 1 || b.x > vx1 + 1 || b.y + b.h < vy0 - 2 || b.y > vy1 + 3) continue;
+      if (b.x + b.w < vx0 - 1 || b.x > vx1 + 1 || b.y + b.h < vy0 - 2 || b.y > vy1 + 4) continue;
       if (b.owner !== 0 && !(b.seen & 1)) continue;
       // a gate in a north-south wall goes over the wall segment below it, whose stakes reach up into the gate's tile
       const cfgB = BUILDINGS[b.type];
@@ -995,6 +1017,18 @@ export class Renderer {
     }
     list.sort((a, b) => a.y - b.y);
     this.drawn = list.length;
+    // ruins of fallen buildings lie on the ground for a while, until something is built over them
+    for (let i = this.ruins.length - 1; i >= 0; i--) {
+      const r = this.ruins[i], c = BUILDINGS[r.type], age = s.time - r.t;
+      let built = false;
+      for (let dy = 0; dy < c.h && !built; dy++) for (let dx = 0; dx < c.w; dx++) if (g.tileB[(r.y + dy) * W + r.x + dx]) { built = true; break; }
+      if (age > RUIN_LIFE || built) { this.ruins.splice(i, 1); continue; }
+      if (r.x + c.w < vx0 - 1 || r.x > vx1 + 1 || r.y + c.h < vy0 - 2 || r.y > vy1 + 4 || !exp[r.y * W + r.x]) continue;
+      const bt = btop(r.type);
+      ctx.globalAlpha = Math.min(1, (RUIN_LIFE - age) / 20);
+      ctx.drawImage(ruinSprite(r.type, r.civ, r.age, r.variant), sx(r.x), sy(r.y) - bt * k, c.w * ts, (c.h * TILE + bt) * k);
+      ctx.globalAlpha = 1;
+    }
     // cast shadows go down first, so a building's shadow lies on the ground and never on its neighbour
     if (gfx.shadows && ts >= 13) {
       ctx.globalAlpha = 0.3;
@@ -1003,7 +1037,8 @@ export class Renderer {
         if (!b || b.progress < 1) continue;
         const cfg = BUILDINGS[b.type];
         if (cfg.wall || cfg.walkable) continue;
-        ctx.drawImage(buildingShadow(b.type, s.players[b.owner].civ, '', s.players[b.owner].age), sx(b.x), sy(b.y) - BTOP * k, (b.w * TILE + SHADOW_PAD) * k, (b.h * TILE + BTOP) * k);
+        const bt = btop(b.type);
+        ctx.drawImage(buildingShadow(b.type, s.players[b.owner].civ, b.type === 'house' ? this.houseVariant(g, b.x, b.y) : '', s.players[b.owner].age), sx(b.x), sy(b.y) - bt * k, (b.w * TILE + shadowPad(b.type)) * k, (b.h * TILE + bt) * k);
       }
       ctx.globalAlpha = 1;
     }
@@ -1142,7 +1177,8 @@ export class Renderer {
     for (const gh of o.ghost) {
       const cfg = BUILDINGS[gh.type];
       ctx.globalAlpha = 0.6;
-      ctx.drawImage(buildingSprite(gh.type, s.players[0].civ, colors[0], 0, '', s.players[0].age), sx(gh.x), sy(gh.y) - BTOP * k, cfg.w * ts, (cfg.h * TILE + BTOP) * k);
+      const bt = btop(gh.type);
+      ctx.drawImage(buildingSprite(gh.type, s.players[0].civ, colors[0], 0, '', s.players[0].age), sx(gh.x), sy(gh.y) - bt * k, cfg.w * ts, (cfg.h * TILE + bt) * k);
       ctx.globalAlpha = 1;
       ctx.fillStyle = gh.ok ? 'rgba(60,220,80,0.3)' : 'rgba(230,50,40,0.42)'; ctx.fillRect(sx(gh.x), sy(gh.y), cfg.w * ts, cfg.h * ts);
       ctx.strokeStyle = gh.ok ? '#4cff66' : '#ff4a3a'; ctx.lineWidth = 2; ctx.strokeRect(sx(gh.x), sy(gh.y), cfg.w * ts, cfg.h * ts);
@@ -1190,25 +1226,39 @@ export class Renderer {
     for (let i = 0; i < 3 && taken.includes(v); i++) v = (v + 1) & 3;
     return v;
   }
+  /** Which of the four house plans (and whether mirrored) stands at (x, y): hashed from the position, then turned to differ from the house to its left and the one above. */
+  private houseVariant(g: Game, x: number, y: number, depth = 0): string {
+    let v = Math.floor(hash2(x, y, 73) * 4) & 3;
+    const m = hash2(x, y, 74) > 0.5 ? 'm' : '';
+    if (depth > 6) return 'p' + v + m;
+    const taken: number[] = [];
+    for (const [tx, ty] of [[x - 1, y], [x, y - 1], [x - 1, y + 1]]) {
+      if (tx < 0 || ty < 0 || tx >= W || ty >= H) continue;
+      const id = g.tileB[ty * W + tx], nb = id ? g.buildings.get(id) : undefined;
+      if (nb && nb.type === 'house' && (nb.x < x || nb.y < y)) taken.push(+this.houseVariant(g, nb.x, nb.y, depth + 1)[1]);
+    }
+    for (let i = 0; i < 3 && taken.includes(v); i++) v = (v + 1) & 3;
+    return 'p' + v + m;
+  }
   private drawBuilding(g: Game, b: Building, o: DrawOpts, sx: (x: number) => number, sy: (y: number) => number, ts: number, now: number, colors: string[]) {
     const ctx = this.ctx, gfx = this.gfx, k = ts / TILE;
     const cfg = BUILDINGS[b.type], civ = g.s.players[b.owner].civ, color = colors[b.owner], age = g.s.players[b.owner].age;
-    const dx = sx(b.x), dy = sy(b.y) - BTOP * k, dw = b.w * ts, dh = (b.h * TILE + BTOP) * k;
+    const BTOP = btop(b.type), dx = sx(b.x), dy = sy(b.y) - BTOP * k, dw = b.w * ts, dh = (b.h * TILE + BTOP) * k;
     const small = ts < 13;
     if (b.progress < 1) {
       // the building goes up in visible stages
       const stage = b.progress < 0.25 ? 0 : b.progress < 0.62 ? 1 : 2;
-      ctx.drawImage(constructionSprite(b.type, civ, color, stage, age), dx, dy, dw, dh);
+      ctx.drawImage(constructionSprite(b.type, civ, color, stage, age, b.type === 'house' ? this.houseVariant(g, b.x, b.y) : ''), dx, dy, dw, dh);
       bar(ctx, dx + dw * 0.1, sy(b.y + b.h) - 6, dw * 0.8, 4, b.progress, '#e8c04a');
     } else {
       const f = b.hp / buildingMaxHp(g, b);
       const dmg = cfg.wall ? (f < 0.4 ? 1 : 0) : f < 0.33 ? 2 : f < 0.66 ? 1 : 0;
       // farms: one of four fields chosen from a hash of the position, never the same as the field
       // beside or above it; stubble once worked out
-      const variant = cfg.wall ? this.wallVariant(g, b) : b.type === 'farm' ? 'f' + this.farmVariant(g, b.x, b.y, 0) + (b.food <= 0 ? 'e' : '') : '';
+      const variant = cfg.wall ? this.wallVariant(g, b) : b.type === 'farm' ? 'f' + this.farmVariant(g, b.x, b.y, 0) + (b.food <= 0 ? 'e' : '') : b.type === 'house' ? this.houseVariant(g, b.x, b.y) : '';
       ctx.drawImage(buildingSprite(b.type, civ, color, dmg, variant, age), dx, dy, dw, dh);
       if (!small && !cfg.wall && !cfg.walkable) {
-        const meta = buildingMeta(b.type, civ, age);
+        const meta = buildingMeta(b.type, civ, age, variant);
         // windmill sails
         if (meta.mill) {
           const [mx, my, len] = meta.mill, cx = dx + mx * k, cy = dy + my * k, a0 = gfx.envAnim ? now * 0.7 + b.id : 0.5;
@@ -1238,19 +1288,29 @@ export class Renderer {
             ctx.beginPath(); ctx.arc(dx + mx * k + Math.sin(p * 5 + i + b.id) * 3 * k + p * 5 * k, dy + my * k - p * 24 * k, (2.2 + p * 5.5) * k, 0, 6.3); ctx.fill();
           }
         }
-        // heavy damage: fire and black smoke
+        // damage: fires burning on the roofs and wall tops of the drawing itself, smoke drifting downwind
         if (dmg > 0 && gfx.particles) {
-          for (let q = 0; q < (dmg === 2 ? 3 : 1); q++) {
-            const fx = sx(b.x + 0.5 + ((q * 0.37 + 0.2) % 1) * Math.max(0.2, b.w - 1)), fy = sy(b.y + 0.3 + q * 0.5);
-            const fl = 0.75 + 0.25 * Math.sin(now * 14 + q * 2 + b.id);
-            for (let i = 0; i < 3; i++) { const p = (now * 0.4 + i / 3 + q * 0.2) % 1; ctx.fillStyle = `rgba(40,36,34,${(1 - p) * 0.4})`; ctx.beginPath(); ctx.arc(fx + p * ts * 0.4, fy - ts * (0.3 + p * 1.3), ts * (0.14 + p * 0.3), 0, 6.3); ctx.fill(); }
-            if (dmg === 2 || q === 0) { ctx.fillStyle = '#ff7a1a'; ctx.beginPath(); ctx.ellipse(fx, fy, ts * 0.16 * fl, ts * 0.3 * fl, 0, 0, 6.3); ctx.fill(); ctx.fillStyle = '#ffd34a'; ctx.beginPath(); ctx.ellipse(fx, fy + ts * 0.06, ts * 0.08, ts * 0.16 * fl, 0, 0, 6.3); ctx.fill(); }
+          const spots = meta.fire ?? [];
+          const nf = Math.min(spots.length, dmg === 2 ? 3 : 1);
+          for (let q = 0; q < nf; q++) {
+            const [mx, my] = spots[(q * 2 + (b.id % 2)) % spots.length], fx = dx + mx * k, fy = dy + my * k, big = dmg === 2 ? 1.15 : 0.85;
+            for (let i = 0; i < 5; i++) {
+              const p = (now * 0.3 + i / 5 + q * 0.17 + (b.id % 5) * 0.07) % 1, fade = Math.min(1, p * 8) * (1 - p);
+              ctx.fillStyle = `rgba(38,34,32,${(fade * 0.5).toFixed(3)})`;
+              ctx.beginPath(); ctx.arc(fx + p * ts * 1.2 + Math.sin(p * 5 + i + q) * ts * 0.07, fy - ts * 0.35 - p * ts * 1.7, ts * (0.1 + p * 0.36), 0, 6.3); ctx.fill();
+            }
+            ctx.fillStyle = 'rgba(255,140,40,0.2)'; ctx.beginPath(); ctx.ellipse(fx, fy - ts * 0.08, ts * 0.3 * big, ts * 0.16 * big, 0, 0, 6.3); ctx.fill();
+            for (let i = 0; i < 3; i++) {
+              const ph = now * (9 + i * 3.3) + i * 2.1 + b.id + q * 1.7, fh = ts * (0.3 + 0.08 * Math.sin(ph)) * big * (i === 1 ? 1.2 : 0.85), wx = (i - 1) * ts * 0.09 * big + Math.sin(ph * 0.7) * ts * 0.02;
+              ctx.fillStyle = '#ff7a1a'; ctx.beginPath(); ctx.ellipse(fx + wx, fy - fh * 0.45, ts * 0.075 * big, fh * 0.5, Math.sin(ph) * 0.12, 0, 6.3); ctx.fill();
+              ctx.fillStyle = '#ffd34a'; ctx.beginPath(); ctx.ellipse(fx + wx, fy - fh * 0.3, ts * 0.035 * big, fh * 0.28, 0, 0, 6.3); ctx.fill();
+            }
           }
         }
       }
       if (b.bell && !small) {
         // the bell is ringing: rings of sound spreading from the tower
-        const cx = dx + dw * 0.8, cy = dy + BTOP * k * 0.75;
+        const bm = buildingMeta(b.type, civ, age).bell, cx = bm ? dx + bm[0] * k : dx + dw * 0.8, cy = bm ? dy + bm[1] * k : dy + BTOP * k * 0.75;
         ctx.strokeStyle = '#ffe08a'; ctx.lineWidth = Math.max(1.2, 1.6 * k);
         for (let i = 0; i < 3; i++) { const p = (now * 0.9 + i / 3) % 1; ctx.globalAlpha = (1 - p) * 0.85; ctx.beginPath(); ctx.arc(cx, cy, (4 + p * 15) * k, -2.5, -0.6); ctx.stroke(); ctx.beginPath(); ctx.arc(cx, cy, (4 + p * 15) * k, 0.6, 2.5); ctx.stroke(); }
         ctx.globalAlpha = 1;

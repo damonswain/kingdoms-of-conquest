@@ -5,6 +5,7 @@
 import type { App, TargetCmd } from './app';
 import { W, H, type Unit, type Building } from '../core/types';
 import { TILE } from '../rendering/renderer';
+import { btop } from '../rendering/buildingArt';
 import { UNITS } from '../config/units';
 import { BUILDINGS } from '../config/buildings';
 import { canPlace, spawnUnit } from '../entities/factory';
@@ -95,6 +96,14 @@ export class Input {
     const i = (wy | 0) * W + (wx | 0);
     const b = g.buildings.get(g.tileB[i]);
     if (b && (b.owner === 0 || b.seen & 1)) return { building: b };
+    // the upper part of a tall building (keep, towers, roofs) stands over the tiles behind it
+    for (let k = 1; k <= 4; k++) {
+      const ty = (wy | 0) + k;
+      if (ty >= H) break;
+      const t = g.buildings.get(g.tileB[ty * W + (wx | 0)]);
+      if (!t || t.y !== ty || BUILDINGS[t.type].walkable || BUILDINGS[t.type].wall || !(t.owner === 0 || t.seen & 1)) continue;
+      if (t.y - wy < (btop(t.type) / 32) * 0.85) return { building: t };
+    }
     if (!g.s.explored[i]) return {};
     const n = g.nodes.get(g.tileNode[i]);
     if (n) return { node: n };

@@ -117,7 +117,7 @@ export function destroyBuilding(g: Game, b: Building, silent = false) {
   g.pruneGroups();
   if (!silent) {
     p.stats.lostBuildings++;
-    g.push({ t: 'fx', kind: 'rubble', x: b.x + b.w / 2, y: b.y + b.h / 2 });
+    g.push({ t: 'fx', kind: 'rubble', x: b.x + b.w / 2, y: b.y + b.h / 2, btype: b.type, owner: b.owner });
     g.sfx('crash', b.x + b.w / 2, b.y + b.h / 2);
     if (b.owner === 0 && !BUILDINGS[b.type].wall) g.note(`Your ${BUILDINGS[b.type].name} has been destroyed!`, 'bad', b.x, b.y);
   }
