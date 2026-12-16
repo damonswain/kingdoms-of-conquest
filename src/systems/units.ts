@@ -3,14 +3,26 @@ import { type Game, distRect } from '../core/game';
 import type { Unit, Building, Order } from '../core/types';
 import { UNITS, unitRadius, type UnitCfg } from '../config/units';
 import { unitStats, type UStats } from '../entities/stats';
-import { approach, goTo, moveDirect, separate } from './movement';
+import { approach, goTo, moveDirect, separate, resting, crowdStep } from './movement';
+import { BUILDINGS } from '../config/buildings';
+import { W } from '../core/types';
 import { acquire, distTo, getTarget, isUnit, strike, targetRadius, damageUnit } from '../combat/combat';
 import { doGather, doBuild, doRepair, doPlant, findNodeNear, gatherOrderFor } from '../resources/gathering';
 import { checkRetreat, startRetreat } from '../healing/retreat';
 import { enterGarrison, garrisonProblem, resumeFromBell } from '../healing/garrison';
 
+/** Melee soldiers already fighting each unit (rebuilt every tick; used to spread attackers out). */
+const besiegers = new Map<number, number>();
+
 export function updateUnits(g: Game, dt: number) {
   const units = g.s.units, tick = g.s.tick;
+  besiegers.clear();
+  for (let i = 0; i < units.length; i++) {
+    const u = units[i];
+    if (u.dead || u.inside || UNITS[u.type].range > 0 || !UNITS[u.type].military) continue;
+    const t = u.target || (u.order?.t === 'attack' ? u.order.id : 0);
+    if (t) besiegers.set(t, (besiegers.get(t) ?? 0) + 1);
+  }
   for (let i = 0; i < units.length; i++) {
     const u = units[i];
     if (u.dead || u.inside) continue;
@@ -34,9 +46,85 @@ function engage(g: Game, u: Unit, st: UStats, t: Unit | Building, dt: number, ex
   }
   if (!explicit && u.stance === 'stand') return false;
   const step = st.speed * dt;
-  if (isUnit(t)) goTo(g, u, t.x, t.y, step);
-  else if (approach(g, u, t.x, t.y, t.x + t.w - 1, t.y + t.h - 1, 1, step) && distTo(u, t) > reach + 0.6) return false;
+  if (isUnit(t)) {
+    // close in on our own side of the target, onto the ring where we can strike, instead of
+    // walking at its centre: attackers fan out around it and do not pile up behind each other
+    if (st.range <= 0 && d < 3 && d > 1e-3) {
+      const k = (reach - 0.12) / d;
+      // no way through to this one: an automatically chosen target is swapped for a nearby enemy with room around it
+      if (!crowdStep(g, u, t.x + (u.x - t.x) * k, t.y + (u.y - t.y) * k, step, t.id) && !explicit && (g.s.tick + u.id) % 5 === 0) {
+        const alt = roomier(g, u, t, 4);
+        if (alt) { besiegers.set(alt.id, (besiegers.get(alt.id) ?? 0) + 1); u.target = alt.id; }
+      }
+    } else goTo(g, u, t.x, t.y, step);
+  } else if (approach(g, u, t.x, t.y, t.x + t.w - 1, t.y + t.h - 1, 1, step) && distTo(u, t) > reach + 0.6) return false;
   return true;
+}
+
+/** Most melee attackers that can stand around one target. */
+const crowdCap = (t: Unit) => (UNITS[t.type].cls === 'siege' ? 6 : UNITS[t.type].cls === 'cavalry' ? 5 : 4);
+
+/**
+ * Pick a target like `acquire`, but a melee soldier passes over an enemy that is already
+ * surrounded for the nearest one of the same side that still has room around it.
+ */
+function pick(g: Game, u: Unit, radius: number): number {
+  const id = acquire(g, u, radius);
+  if (!id || UNITS[u.type].range > 0) return id;
+  const t = g.units.get(id);
+  if (!t || (besiegers.get(id) ?? 0) < crowdCap(t)) return id;
+  let best = id, bd = radius * radius;
+  g.forNear(u.x, u.y, radius, (v) => {
+    if (v.owner !== t.owner || v.id === id || !UNITS[v.type].military || (besiegers.get(v.id) ?? 0) >= crowdCap(v)) return;
+    const d = (v.x - u.x) ** 2 + (v.y - u.y) ** 2;
+    if (d < bd) { bd = d; best = v.id; }
+  });
+  if (best !== id) besiegers.set(best, (besiegers.get(best) ?? 0) + 1);
+  return best;
+}
+
+/** The nearest enemy soldier on t's side, other than t, that still has room around it. */
+function roomier(g: Game, u: Unit, t: Unit, radius: number): Unit | null {
+  let best: Unit | null = null, bd = radius * radius;
+  g.forNear(u.x, u.y, radius, (v) => {
+    if (v === t || v.owner !== t.owner || !UNITS[v.type].military || (besiegers.get(v.id) ?? 0) >= crowdCap(v)) return;
+    const d = (v.x - u.x) ** 2 + (v.y - u.y) ** 2;
+    if (d < bd) { bd = d; best = v; }
+  });
+  return best;
+}
+
+/** True when another soldier of ours already stands at (x,y): a mover aiming there has arrived. */
+function slotTaken(g: Game, u: Unit, x: number, y: number): boolean {
+  const ru = unitRadius(u.type);
+  let taken = false;
+  g.forNear(x, y, 0.9, (v) => {
+    if (taken || v === u || v.owner !== u.owner || !resting(v)) return;
+    if (Math.hypot(v.x - x, v.y - y) < ru + unitRadius(v.type)) taken = true;
+  });
+  return taken;
+}
+
+/** An idle soldier standing in front of one of its own buildings' doors steps out of the way. */
+function clearDoorway(g: Game, u: Unit): boolean {
+  const tx = u.x | 0, ty = u.y | 0;
+  for (const dy of [1, 2]) {
+    if (ty - dy < 0) break;
+    const b = g.buildings.get(g.tileB[(ty - dy) * W + tx]);
+    if (!b || b.owner !== u.owner || BUILDINGS[b.type].wall || BUILDINGS[b.type].walkable || b.y + b.h !== ty - dy + 1) continue;
+    // somewhere free a few tiles out from the door, offset sideways so they do not queue in one file
+    const side = ((u.id * 7) % 5) - 2;
+    const f = g.nearestFree(tx + 0.5 + side, b.y + b.h + 3.5, u.owner, 4);
+    if (!f) return false;
+    u.order = { t: 'move', x: f.x, y: f.y, gx: f.x, gy: f.y };
+    return true;
+  }
+  return false;
+}
+
+/** Close to the end of a move and the spot is already taken by someone standing there. */
+function arrivedInCrowd(g: Game, u: Unit, x: number, y: number): boolean {
+  return UNITS[u.type].military && Math.abs(u.x - x) + Math.abs(u.y - y) < 2.2 && slotTaken(g, u, x, y);
 }
 
 function findPatient(g: Game, u: Unit): number {
@@ -120,25 +208,26 @@ function updateUnit(g: Game, u: Unit, dt: number, tick: number) {
     if (cfg.cls === 'monk') { const id = findPatient(g, u); if (id) u.order = { t: 'heal', id }; return; }
     if (cfg.military && cfg.attack > 0 && u.stance !== 'passive') {
       const r = u.stance === 'stand' ? (st.range > 0 ? st.range + 0.5 : 1.4) : Math.max(st.range + 1.5, 6.5);
-      const id = acquire(g, u, r);
-      if (id) u.target = id;
+      const id = pick(g, u, r);
+      if (id) { u.target = id; return; }
     }
+    if (cfg.military && u.stance !== 'stand' && !u.manual && (tick + u.id) % 25 === 0) clearDoorway(g, u);
     return;
   }
 
   switch (o.t) {
     case 'move':
-      if (approach(g, u, o.gx | 0, o.gy | 0, o.gx | 0, o.gy | 0, 0, step, o.x, o.y)) {
+      if (approach(g, u, o.gx | 0, o.gy | 0, o.gx | 0, o.gy | 0, 0, step, o.x, o.y) || (stag && arrivedInCrowd(g, u, o.x, o.y))) {
         if (u.retreating) { u.retreating = false; u.noRetreat = true; }
         done(u);
       }
       break;
     case 'amove': {
       if (stag && cfg.attack > 0) {
-        const id = acquire(g, u, Math.max(st.range + 1.5, 6.5));
+        const id = pick(g, u, Math.max(st.range + 1.5, 6.5));
         if (id) { u.target = id; u.hx = u.x; u.hy = u.y; u.path = null; u.gk = -1; return; }
       }
-      if (approach(g, u, o.gx | 0, o.gy | 0, o.gx | 0, o.gy | 0, 0, step, o.x, o.y)) done(u);
+      if (approach(g, u, o.gx | 0, o.gy | 0, o.gx | 0, o.gy | 0, 0, step, o.x, o.y) || (stag && arrivedInCrowd(g, u, o.x, o.y))) done(u);
       break;
     }
     case 'attack': {

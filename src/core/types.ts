@@ -217,6 +217,8 @@ export interface AIState {
   lastRebalance: number;
   sheltering: boolean;
   log: string[];
+  /** Attack in progress: marching to the staging point (x,y) until `until`, then the assault. Absent in old saves. */
+  march?: { x: number; y: number; until: number } | null;
 }
 
 export interface FallenHero {
