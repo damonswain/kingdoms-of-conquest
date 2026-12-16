@@ -82,6 +82,11 @@ export class Game {
     this.visible = s.visible;
     if (!keep) updateFog(this);
   }
+  /** Drop units that no longer exist from the control groups (they are saved, so they must not grow for ever). */
+  pruneGroups() {
+    const gs = this.s.groups;
+    for (let i = 0; i < gs.length; i++) { const l = gs[i]; if (l && l.some((id) => !this.units.has(id))) gs[i] = l.filter((id) => this.units.has(id)); }
+  }
   /** Recount completed houses (cheap; done every tick so a loaded save sees the same number). */
   countHouses() {
     const h = this.s.players.map(() => 0);
@@ -269,7 +274,11 @@ export class Game {
     // remove the dead
     let anyDead = false;
     for (const u of s.units) if (u.dead) { anyDead = true; break; }
-    if (anyDead) { s.units = s.units.filter((u) => { if (u.dead) this.units.delete(u.id); return !u.dead; }); this.rebuildGrid(); }
+    if (anyDead) {
+      s.units = s.units.filter((u) => { if (u.dead) this.units.delete(u.id); return !u.dead; });
+      this.rebuildGrid();
+      this.pruneGroups();
+    }
     if (s.time >= s.nextAutosave) { s.nextAutosave = s.time + 300; this.push({ t: 'autosave' }); }
     this.lastTickMs = performance.now() - t0;
   }
