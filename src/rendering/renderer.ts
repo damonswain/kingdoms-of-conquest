@@ -126,7 +126,14 @@ export class Renderer {
   private fogCtx: CanvasRenderingContext2D;
   private fogVer = -1;
   private fogA = new Float32Array(N);
-  private fogB = new Float32Array(N);
+  private fogA0 = new Float32Array(N);
+  private fogH = [new Float32Array(N), new Float32Array(N), new Float32Array(N)];
+  private fogV = [new Float32Array(N), new Float32Array(N)];
+  private fogRows = new Uint8Array(H);
+  private fogPrimed = false;
+  private fogRV = new Uint8Array(N);
+  private fogRE = new Uint8Array(N);
+  private fogImg: ImageData | null = null;
   private fx: Fx[] = [];
   private parts: Particle[] = [];
   /** Arrows in flight last frame, so one that lands can leave a shaft stuck in the ground. */
@@ -719,31 +726,58 @@ export class Renderer {
   // ------------------------------------------------------------------ fog of war
   private updateFog(g: Game) {
     if (this.fogVer === g.fogVersion) return;
+    const full = this.fogVer === -1 || !this.fogPrimed;
     this.fogVer = g.fogVersion;
     const vis = g.visible, exp = g.s.explored;
-    const a = this.fogA, t = this.fogB;
     const UNSEEN = 1, SHROUD = 0.44;
-    if (!this.gfx.fogSmooth) { for (let i = 0; i < N; i++) a[i] = vis[i] ? 0 : exp[i] ? SHROUD : UNSEEN; }
+    const img = this.fogImg ??= this.fogCtx.createImageData(W, H), d = img.data;
+    const m = this.fogRows, a = this.fogA;
+    if (!this.gfx.fogSmooth) { for (let i = 0; i < N; i++) a[i] = vis[i] ? 0 : exp[i] ? SHROUD : UNSEEN; m.fill(1); this.fogPrimed = false; }
     else {
-      // push the edge one tile outwards first so that nothing currently visible is dimmed, then soften it
-      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-        const i = y * W + x;
-        let v = vis[i], e = exp[i];
-        if (!v || !e) {
-          const x0 = x > 0 ? -1 : 0, x1 = x < W - 1 ? 1 : 0, y0 = y > 0 ? -1 : 0, y1 = y < H - 1 ? 1 : 0;
-          for (let dy = y0; dy <= y1 && !(v && e); dy++) for (let dx = x0; dx <= x1; dx++) { const j = i + dy * W + dx; if (vis[j]) v = 1; if (exp[j]) e = 1; }
-        }
-        a[i] = v ? 0 : e ? SHROUD : UNSEEN;
+      // Push the edge one tile outwards first so that nothing currently visible is dimmed (a 3x3
+      // maximum, done as a row pass and a column pass), then soften it with three [1 2 1] blurs
+      // across and down. Every stage keeps its own buffer, so only the rows whose input changed
+      // since the last update are worked out again; the others still hold the same numbers.
+      const rv = this.fogRV, re = this.fogRE, a0 = this.fogA0;
+      for (let y = 0; y < H; y++) {
+        const r = y * W;
+        rv[r] = (vis[r] | vis[r + 1]) ? 1 : 0; re[r] = (exp[r] | exp[r + 1]) ? 1 : 0;
+        for (let x = 1; x < W - 1; x++) { const i = r + x; rv[i] = (vis[i - 1] | vis[i] | vis[i + 1]) ? 1 : 0; re[i] = (exp[i - 1] | exp[i] | exp[i + 1]) ? 1 : 0; }
+        const l = r + W - 1; rv[l] = (vis[l - 1] | vis[l]) ? 1 : 0; re[l] = (exp[l - 1] | exp[l]) ? 1 : 0;
       }
+      for (let y = 0; y < H; y++) {
+        const r = y * W, up = y > 0 ? -W : 0, dn = y < H - 1 ? W : 0;
+        let ch = full ? 1 : 0;
+        for (let x = 0; x < W; x++) { const i = r + x, v = (rv[i + up] | rv[i] | rv[i + dn]) ? 0 : (re[i + up] | re[i] | re[i + dn]) ? SHROUD : UNSEEN; if (a0[i] !== v) { a0[i] = v; ch = 1; } }
+        m[y] = ch;
+      }
+      const grow = () => { let prev = 0; for (let y = 0; y < H; y++) { const c = m[y]; m[y] = prev | c | (y < H - 1 ? m[y + 1] : 0); prev = c; } };
       for (let pass = 0; pass < 3; pass++) {
-        for (let y = 0; y < H; y++) { const r = y * W; for (let x = 0; x < W; x++) { const l = x > 0 ? a[r + x - 1] : a[r + x], rr = x < W - 1 ? a[r + x + 1] : a[r + x]; t[r + x] = (l + a[r + x] * 2 + rr) * 0.25; } }
-        for (let y = 0; y < H; y++) { const r = y * W; for (let x = 0; x < W; x++) { const u = y > 0 ? t[r + x - W] : t[r + x], d2 = y < H - 1 ? t[r + x + W] : t[r + x]; a[r + x] = (u + t[r + x] * 2 + d2) * 0.25; } }
+        const src = pass ? this.fogV[pass - 1] : a0, t = this.fogH[pass], out = pass === 2 ? a : this.fogV[pass];
+        for (let y = 0; y < H; y++) {
+          if (!m[y]) continue;
+          const r = y * W, e = r + W - 1;
+          t[r] = (src[r] + src[r] * 2 + src[r + 1]) * 0.25;
+          for (let i = r + 1; i < e; i++) t[i] = (src[i - 1] + src[i] * 2 + src[i + 1]) * 0.25;
+          t[e] = (src[e - 1] + src[e] * 2 + src[e]) * 0.25;
+        }
+        grow();
+        for (let y = 0; y < H; y++) {
+          if (!m[y]) continue;
+          const r = y * W, up = y > 0 ? -W : 0, dn = y < H - 1 ? W : 0;
+          for (let i = r; i < r + W; i++) out[i] = (t[i + up] + t[i] * 2 + t[i + dn]) * 0.25;
+        }
       }
+      this.fogPrimed = true;
     }
-    const img = this.fogCtx.createImageData(W, H), d = img.data;
     // unexplored land is near-black; land seen before lies under a cool blue-grey veil
-    for (let i = 0; i < N; i++) { const q = Math.min(1, Math.max(0, (a[i] - SHROUD) / (UNSEEN - SHROUD))); d[i * 4] = 16 - 10 * q; d[i * 4 + 1] = 22 - 14 * q; d[i * 4 + 2] = 36 - 24 * q; d[i * 4 + 3] = a[i] * 255; }
-    this.fogCtx.putImageData(img, 0, 0);
+    let y0 = H, y1 = -1;
+    for (let y = 0; y < H; y++) {
+      if (!m[y]) continue;
+      if (y < y0) y0 = y; y1 = y;
+      for (let i = y * W; i < (y + 1) * W; i++) { const q = Math.min(1, Math.max(0, (a[i] - SHROUD) / (UNSEEN - SHROUD))); d[i * 4] = 16 - 10 * q; d[i * 4 + 1] = 22 - 14 * q; d[i * 4 + 2] = 36 - 24 * q; d[i * 4 + 3] = a[i] * 255; }
+    }
+    if (y1 >= y0) this.fogCtx.putImageData(img, 0, 0, 0, y0, W, y1 - y0 + 1);
   }
 
   // ------------------------------------------------------------------ main draw
