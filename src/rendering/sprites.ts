@@ -9,7 +9,7 @@ import { BUILDINGS } from '../config/buildings';
 import { CIVS } from '../config/civilizations';
 import { RANK_COLORS } from '../config/veterans';
 
-import { type Ctx, S, canvas, shade, line, circ, ell, rrect, poly, hash, masonry } from './materials';
+import { type Ctx, S, canvas, shade, mix, line, circ, ell, rrect, poly, hash, masonry } from './materials';
 import { BTOP, drawBuilding, type BuildingMeta } from './buildingArt';
 
 export { shade, BTOP };
@@ -131,7 +131,7 @@ function weaponOf(L: Look, tool: string) { return tool || L.weapon; }
 function carry(P: ManPose, wk: string, L: Look) {
   switch (wk) {
     case 'sword': case 'long': case 'axe': P.hx = 4.4; P.hy = 7.8; P.wa = -1.2; break;
-    case 'greataxe': P.hx = 3.6; P.hy = 4.2; P.wa = -2.05; P.two = 4.2; break; // over the shoulder
+    case 'greataxe': P.hx = 5; P.hy = 9.8; P.wa = -0.88; P.two = 0; break; // held low and forward, blade clear of his face
     case 'spear': case 'huntspear': P.hx = 4.6; P.hy = 6.2; P.wa = -1.5; break;
     case 'pike': P.hx = 4.2; P.hy = 5.6; P.wa = -1.52; P.slide = 0.3; break;
     case 'lance': P.hx = 4.4; P.hy = 6; P.wa = -0.95; P.slide = 0.32; break;
@@ -769,13 +769,13 @@ const metas = new Map<string, BuildingMeta>();
 export const SHADOW_PAD = 72;
 const SHADOW_SHEAR = 0.6, SHADOW_FLAT = 0.2;
 
-function paint(type: string, civId: string, color: string, variant: string): { cv: HTMLCanvasElement; meta: BuildingMeta; shadow: HTMLCanvasElement } {
+function paint(type: string, civId: string, color: string, variant: string, age: number): { cv: HTMLCanvasElement; meta: BuildingMeta; shadow: HTMLCanvasElement } {
   const cfg = BUILDINGS[type];
   const w = cfg.w * 32, h = cfg.h * 32, base = BTOP + h - 3;
   const [ground, g] = canvas(w, h + BTOP);
   const [body, x] = canvas(w, h + BTOP);
   const meta: BuildingMeta = { flags: [], smoke: [], mill: null };
-  drawBuilding({ x, g, civ: CIVS[civId] ?? CIVS.english, color, meta, W: w, H: h, base }, type, variant);
+  drawBuilding({ x, g, civ: CIVS[civId] ?? CIVS.english, color, meta, W: w, H: h, base, age }, type, variant);
   // the cast shadow: the structure's silhouette laid over to the right along the ground
   const [shadow, sx] = canvas(w + SHADOW_PAD, h + BTOP, 1);
   if (!cfg.walkable) {
@@ -790,26 +790,30 @@ function paint(type: string, civId: string, color: string, variant: string): { c
 }
 
 /** The shadow a finished building throws on the ground. Draw it at the sprite's origin, SHADOW_PAD wider, before any building. */
-export function buildingShadow(type: string, civId: string, variant = ''): HTMLCanvasElement {
-  const key = `bs|${type}|${civId}|${variant}`;
+export function buildingShadow(type: string, civId: string, variant = '', age = 2): HTMLCanvasElement {
+  const key = `bs|${type}|${civId}|${variant}|${age}`;
   let c = cache.get(key);
-  if (!c) { buildingSprite(type, civId, '#888888', 0, variant); c = cache.get(key)!; }
+  if (!c) { buildingSprite(type, civId, '#888888', 0, variant, age); c = cache.get(key)!; }
   return c;
 }
 
-/** Building picture. damage: 0 sound · 1 battered · 2 nearly ruined. variant: wall orientation ('h', 'v' or 'x'). */
-export function buildingSprite(type: string, civId: string, color: string, damage = 0, variant = ''): HTMLCanvasElement {
-  const key = `b|${type}|${civId}|${color}|${damage}|${variant}`;
+/**
+ * Building picture. damage: 0 sound · 1 battered · 2 nearly ruined. variant: wall orientation ('h', 'v' or 'x')
+ * or farm layout. age: the owner's age (0 Dark, 1 Feudal, 2 Castle); buildings are rebuilt in the style of each age.
+ */
+export function buildingSprite(type: string, civId: string, color: string, damage = 0, variant = '', age = 2): HTMLCanvasElement {
+  age = BUILDINGS[type].walkable ? 2 : Math.max(0, Math.min(2, age | 0)); // fields look the same in every age
+  const key = `b|${type}|${civId}|${color}|${damage}|${variant}|${age}`;
   let c = cache.get(key);
   if (c) return c;
   if (damage === 0) {
-    const { cv, meta, shadow } = paint(type, civId, color, variant || 'h');
-    metas.set(`${type}|${civId}`, meta);
-    if (!cache.has(`bs|${type}|${civId}|${variant}`)) cache.set(`bs|${type}|${civId}|${variant}`, shadow);
+    const { cv, meta, shadow } = paint(type, civId, color, variant || 'h', age);
+    metas.set(`${type}|${civId}|${age}`, meta);
+    if (!cache.has(`bs|${type}|${civId}|${variant}|${age}`)) cache.set(`bs|${type}|${civId}|${variant}|${age}`, shadow);
     c = cv;
   } else {
     // scorch marks, cracks and holes, clipped to the building's own shape
-    const src = buildingSprite(type, civId, color, 0, variant);
+    const src = buildingSprite(type, civId, color, 0, variant, age);
     const W = src.width / S, H = src.height / S;
     const [d, x] = canvas(W, H);
     x.drawImage(src, 0, 0, W, H);
@@ -830,22 +834,36 @@ export function buildingSprite(type: string, civId: string, color: string, damag
   cache.set(key, c);
   return c;
 }
+/**
+ * Drop the cached pictures of one civilization's buildings in one age (after its owner has
+ * advanced), so the cache holds only the ages in play. Returns how many were dropped.
+ */
+export function forgetBuildingAge(civId: string, age: number): number {
+  let n = 0;
+  for (const k of [...cache.keys()]) {
+    const f = k.split('|');
+    if ((f[0] === 'b' || f[0] === 'bs' || f[0] === 'c') && f[2] === civId && f[f.length - 1] === String(age) && !(f[0] === 'b' && BUILDINGS[f[1]]?.walkable)) { cache.delete(k); n++; }
+  }
+  for (const k of [...metas.keys()]) if (k.endsWith(`|${civId}|${age}`)) metas.delete(k);
+  return n;
+}
 /** Where a building's flags, chimneys and windmill sails sit (logical sprite pixels). */
-export function buildingMeta(type: string, civId: string): BuildingMeta {
-  let m = metas.get(`${type}|${civId}`);
-  if (!m) { buildingSprite(type, civId, '#888888'); m = metas.get(`${type}|${civId}`)!; }
+export function buildingMeta(type: string, civId: string, age = 2): BuildingMeta {
+  if (BUILDINGS[type].walkable) age = 2;
+  let m = metas.get(`${type}|${civId}|${age}`);
+  if (!m) { buildingSprite(type, civId, '#888888', 0, '', age); m = metas.get(`${type}|${civId}|${age}`)!; }
   return m;
 }
 
 /** Construction stages: 0 marked-out foundation · 1 frame and scaffolding · 2 walls up, roof going on. */
-export function constructionSprite(type: string, civId: string, color: string, stage: number): HTMLCanvasElement {
-  const key = `c|${type}|${civId}|${color}|${stage}`;
+export function constructionSprite(type: string, civId: string, color: string, stage: number, age = 2): HTMLCanvasElement {
+  const key = `c|${type}|${civId}|${color}|${stage}|${age}`;
   let c = cache.get(key);
   if (c) return c;
   const cfg = BUILDINGS[type];
   const W = cfg.w * 32, H = cfg.h * 32, base = BTOP + H - 3;
   const [cv, x] = canvas(W, H + BTOP);
-  const full = buildingSprite(type, civId, color);
+  const full = buildingSprite(type, civId, color, 0, '', age);
   if (cfg.wall || cfg.walkable) {
     // walls and fields simply rise out of the ground
     const f = [0.3, 0.6, 0.85][stage];
@@ -920,15 +938,21 @@ function crown(x: Ctx, cx: number, cy: number, rx: number, ry: number, g: string
   x.drawImage(tc, 0, 0, TREE_W, TREE_H);
 }
 
-/** A tree. variant 0-10 (oaks, beech, apple, birch, pines, poplar, golden ash); sway -1/0/1 leans the crown with the wind. */
-export function treeSprite(variant: number, sway: number, shadow: boolean): HTMLCanvasElement {
-  const key = `t|${variant}|${sway}|${shadow}`;
+/**
+ * A tree. variant 0-10 (oaks, beech, apple, birch, pines, poplar, golden ash); sway -1/0/1 leans
+ * the crown with the wind; deep 1 is a tree well inside a wood, darker and duller, in the shade
+ * of its neighbours.
+ */
+export function treeSprite(variant: number, sway: number, shadow: boolean, deep = 0): HTMLCanvasElement {
+  const key = `t|${variant}|${sway}|${shadow}|${deep}`;
   let c = cache.get(key);
   if (c) return c;
   const [cv, x] = canvas(TREE_W, TREE_H);
   const v = variant % TREE_VARIANTS;
   const bx = TREE_FOOT.x, by = TREE_FOOT.y, sw = sway;
   const greens = [['#255a26', '#377d33', '#5a9f45'], ['#22522b', '#34763b', '#519a4e'], ['#2f5f22', '#47822e', '#6ea642'], ['#235a34', '#357c47', '#55a05e'], ['#3a5c24', '#56802f', '#7ea044']];
+  // inside a wood: darker, a little bluer and duller, the highlights kept so crowns still read
+  const dk = (g: string[]) => deep ? [mix(g[0], '#121e17', 0.5), mix(g[1], '#18261d', 0.42), mix(g[2], '#2e3e2a', 0.4)] : g;
   const trunk = (h: number, w: number, col: string, dk: string) => {
     poly(x, [bx - w - 2.2, by, bx - w * 0.72, by - h * 0.3, bx - w * 0.6, by - h, bx + w * 0.6, by - h, bx + w * 0.72, by - h * 0.3, bx + w + 2.4, by], col);
     poly(x, [bx + w * 0.1, by - h, bx + w * 0.6, by - h, bx + w * 0.72, by - h * 0.3, bx + w + 2.4, by, bx + w * 0.3, by], dk);
@@ -937,13 +961,14 @@ export function treeSprite(variant: number, sway: number, shadow: boolean): HTML
   };
   if (v >= 6 && v <= 8) {
     // conifers: drooping tiers of boughs around a straight stem
-    const h = v === 6 ? 56 : v === 7 ? 44 : 66, w0 = v === 8 ? 13 : v === 7 ? 13.5 : 15;
-    const g = v === 7 ? ['#1f4d36', '#2c6646', '#3f8358'] : v === 8 ? ['#183f2c', '#235438', '#326e49'] : ['#1b4630', '#28603e', '#3a7c4f'];
+    const h = v === 6 ? 54 : v === 7 ? 44 : 62, w0 = v === 8 ? 16.5 : v === 7 ? 15 : 18.5;
+    // spruce, fir and pine: grey-greens, not emerald, and each with its own ragged tiers
+    const g = dk(v === 7 ? ['#2c4a3a', '#3c604b', '#56785e'] : v === 8 ? ['#24392e', '#33503f', '#4a6a52'] : ['#2a4434', '#3a5a44', '#527456']);
     if (shadow) ell(x, bx + 10, by + 1, 16, 4.6, 'rgba(0,0,0,0.24)');
     x.fillStyle = '#4d3520'; x.fillRect(bx - 1.7, by - 11, 3.4, 11); x.fillStyle = 'rgba(0,0,0,0.25)'; x.fillRect(bx + 0.3, by - 11, 1.4, 11);
     const tiers = v === 7 ? 5 : 6;
     for (let i = 0; i < tiers; i++) {
-      const t = i / tiers, hw = w0 * (1 - t * 0.8), y0 = by - 7 - t * h * 0.8, y1 = y0 - h * 0.3, lean = sw * (0.5 + t * 1.6), n = Math.max(3, Math.round(hw / 2.6));
+      const t = i / tiers, rag = 0.82 + hash(v * 13 + i, 5) * 0.32, hw = w0 * (1 - t * 0.8) * rag, y0 = by - 7 - t * h * 0.8 + (hash(i, v * 7) - 0.5) * 2.4, y1 = y0 - h * 0.3, lean = sw * (0.5 + t * 1.6), n = Math.max(3, Math.round(hw / 2.6));
       const pts: number[] = [bx + lean, y1, bx - hw, y0 + 1.5];
       for (let k = 0; k <= n * 2; k++) pts.push(bx - hw + (hw * 2 * k) / (n * 2), y0 + (k % 2 ? -1.6 : 2.4) + hash(v * 9 + i, k) * 1.2);
       pts.push(bx + hw, y0 + 1.5);
@@ -960,16 +985,16 @@ export function treeSprite(variant: number, sway: number, shadow: boolean): HTML
     poly(x, [bx - 2.6, by, bx - 1.4, by - 36, bx + 1.4, by - 36, bx + 2.8, by], '#e8e1d0'); x.fillStyle = 'rgba(0,0,0,0.16)'; x.fillRect(bx + 0.4, by - 36, 1.4, 36);
     x.fillStyle = '#34322c'; for (let i = 0; i < 7; i++) x.fillRect(bx - 1.6 + (i % 2) * 1.6, by - 4 - i * 4.6, 1.7, 0.9);
     line(x, bx, by - 28, bx - 6, by - 36, '#d9d2c0', 1.1); line(x, bx, by - 31, bx + 6, by - 38, '#cfc8b6', 1.1);
-    crown(x, bx, by - 48, 13, 17, ['#4d8a34', '#74ac48', '#a6cf68'], 55, sw);
+    crown(x, bx, by - 48, 13, 17, dk(['#4d8a34', '#74ac48', '#a6cf68']), 55, sw);
   } else if (v === 9) {
     // poplar: tall and narrow
     if (shadow) ell(x, bx + 9, by + 1, 13, 4, 'rgba(0,0,0,0.22)');
     trunk(18, 2.2, '#5b4226', '#3f2d19');
-    crown(x, bx, by - 44, 10.5, 28, ['#2a5d2a', '#3f8236', '#62a44a'], 91, sw);
+    crown(x, bx, by - 44, 10.5, 28, dk(['#2a5d2a', '#3f8236', '#62a44a']), 91, sw);
   } else {
     // broadleaf: a flared trunk with a fork, and a broad layered crown
     const golden = v === 10;
-    const g = golden ? ['#7a7a24', '#a39a2e', '#cfc24c'] : greens[v % greens.length];
+    const g = dk(golden ? ['#7a7a24', '#a39a2e', '#cfc24c'] : greens[v % greens.length]);
     const big = v === 2 ? 1.14 : v === 3 ? 0.86 : v === 4 ? 0.94 : 1;
     const th = 19 * big, rx = (v === 0 || v === 2 ? 20 : 17) * big, ry = (v === 1 ? 18 : 16) * big;
     if (shadow) ell(x, bx + 12 * big, by + 1.5, 19 * big, 5.6 * big, 'rgba(0,0,0,0.24)');
@@ -982,13 +1007,36 @@ export function treeSprite(variant: number, sway: number, shadow: boolean): HTML
   cache.set(key, cv);
   return cv;
 }
+/** Undergrowth at the margin of a wood: 0 hazel bush, 1 bracken, 2 a young spruce. */
+export function shrubSprite(kind: number, shadow: boolean): HTMLCanvasElement {
+  const key = `sh|${kind}|${shadow}`;
+  let c = cache.get(key);
+  if (c) return c;
+  const [cv, x] = canvas(32, 32);
+  if (shadow) ell(x, 18, 27, 9, 2.6, 'rgba(0,0,0,0.22)');
+  if (kind === 0) {
+    for (const [bx, by, r, col] of [[16, 22, 7, '#2f5a2a'], [10.5, 24, 5, '#2a5226'], [21.5, 24, 5.2, '#2a5226'], [13, 18.5, 4.6, '#3d6e32'], [19, 18, 4.2, '#3d6e32'], [14, 16.5, 3, '#56883f'], [18.5, 16, 2.2, '#6a9a4a']] as [number, number, number, string][]) circ(x, bx, by, r, col);
+    for (let i = 0; i < 14; i++) { const a = hash(i, 3) * 6.3, d = Math.sqrt(hash(3, i)) * 7; x.fillStyle = hash(i, 9) > 0.5 ? 'rgba(200,230,140,0.3)' : 'rgba(10,30,12,0.3)'; x.fillRect(16 + Math.cos(a) * d * 1.2, 21 + Math.sin(a) * d * 0.8, 1.4, 0.9); }
+  } else if (kind === 1) {
+    for (let k = 0; k < 9; k++) {
+      const a = Math.PI * (1.05 + k * 0.11), len = 8 + hash(k, 11) * 4, ex = 16 + Math.cos(a) * len * 1.1, ey = 26 + Math.sin(a) * len;
+      x.strokeStyle = k < 4 ? '#6f8f3e' : k < 7 ? '#55763a' : '#8c8a44'; x.lineWidth = 1.3; x.beginPath(); x.moveTo(16, 26); x.quadraticCurveTo((16 + ex) / 2, (26 + ey) / 2 - 3, ex, ey); x.stroke();
+      for (let j = 1; j < 4; j++) { const t = j / 4, px = 16 + (ex - 16) * t, py = 26 + (ey - 26) * t - 1.5 * Math.sin(t * Math.PI); line(x, px, py, px - 1.6, py + 1.4, x.strokeStyle as string, 0.7); }
+    }
+  } else {
+    x.fillStyle = '#4d3520'; x.fillRect(15.3, 22, 1.6, 5);
+    for (let i = 0; i < 4; i++) { const t = i / 4, hw = 7.5 * (1 - t * 0.75), y0 = 24 - t * 16; poly(x, [16, y0 - 7, 16 - hw, y0 + 1, 16 + hw, y0 + 1], i % 2 ? '#2f4a38' : '#2a4434'); poly(x, [16, y0 - 7, 16 - hw, y0 + 1, 16 - hw * 0.2, y0 + 0.4], '#46644e'); poly(x, [16, y0 - 7, 16 + hw, y0 + 1, 16 + hw * 0.3, y0 + 0.6], 'rgba(0,0,0,0.2)'); }
+  }
+  cache.set(key, cv);
+  return cv;
+}
 /** Stump (kind 2) or sapling (kind 3). */
 export function groundPlant(kind: number, shadow: boolean): HTMLCanvasElement {
   const key = `gp|${kind}|${shadow}`;
   let c = cache.get(key);
   if (c) return c;
   const [cv, x] = canvas(32, 32);
-  if (kind === 2) { if (shadow) ell(x, 17.5, 23, 6, 2.6, 'rgba(0,0,0,0.22)'); poly(x, [11.5, 23, 12.4, 17.6, 19.6, 17.6, 20.5, 23], '#5a3f24'); ell(x, 16, 17.6, 3.7, 2, '#c9a877'); x.strokeStyle = '#a8865a'; x.lineWidth = 0.6; x.beginPath(); x.ellipse(16, 17.6, 2, 1, 0, 0, 6.3); x.stroke(); line(x, 12, 22.6, 10, 24.4, '#5a3f24', 1.2); }
+  if (kind === 2) { if (shadow) ell(x, 17.5, 23, 6, 2.6, 'rgba(0,0,0,0.22)'); for (let i = 0; i < 5; i++) ell(x, 9 + hash(i, 21) * 14, 22 + hash(21, i) * 6, 1.6, 1, i % 2 ? '#c9a877' : '#b08a5a'); poly(x, [11.5, 23, 12.4, 17.6, 19.6, 17.6, 20.5, 23], '#5a3f24'); ell(x, 16, 17.6, 3.7, 2, '#e0c08a'); x.strokeStyle = '#a8865a'; x.lineWidth = 0.6; x.beginPath(); x.ellipse(16, 17.6, 2, 1, 0, 0, 6.3); x.stroke(); line(x, 12, 22.6, 10, 24.4, '#5a3f24', 1.2); }
   else { if (shadow) ell(x, 17, 26.5, 4.5, 1.8, 'rgba(0,0,0,0.2)'); line(x, 16, 26.5, 16, 17, '#6b4a2b', 1.4); circ(x, 16, 14.5, 4.6, '#4f9a3f'); circ(x, 13.4, 17.6, 2.8, '#3f8a3c'); circ(x, 18.4, 16.8, 2.6, '#5fae4b'); circ(x, 15, 13, 1.6, 'rgba(255,255,255,0.14)'); }
   cache.set(key, cv);
   return cv;

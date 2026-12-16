@@ -13,7 +13,7 @@ import { UNITS, unitRadius } from '../config/units';
 import { BUILDINGS } from '../config/buildings';
 import { RANK_COLORS, RANK_NAMES } from '../config/veterans';
 import { unitStats, buildingMaxHp } from '../entities/stats';
-import { unitStrip, unitGeom, workFrame, windupTime, WALK0, WALKN, buildingSprite, buildingShadow, buildingMeta, constructionSprite, nodeSprite, treeSprite, groundPlant, carrySprite, shadowBlob, shade, BTOP, SHADOW_PAD, TREE_W, TREE_H, TREE_FOOT } from './sprites';
+import { unitStrip, unitGeom, workFrame, windupTime, WALK0, WALKN, buildingSprite, buildingShadow, buildingMeta, constructionSprite, forgetBuildingAge, nodeSprite, treeSprite, shrubSprite, groundPlant, carrySprite, shadowBlob, shade, BTOP, SHADOW_PAD, TREE_W, TREE_H, TREE_FOOT } from './sprites';
 import { hash2 } from '../core/rng';
 
 export const TILE = 32;
@@ -79,13 +79,20 @@ for (let y = 0; y < GS; y++) for (let x = 0; x < GS; x++) {
   BLADE[y * GS + x] = (ihash(x, ((y + ((ihash(x, 977) * 3) | 0)) / 3) | 0) * 256) | 0;
 }
 
-/** How a tree on a given tile looks: species, size and a small offset so forests are not a grid. */
-function treeLook(wx: number, wy: number) {
-  const h1 = hash2(wx, wy, 11), h2 = hash2(wx, wy, 12), h3 = hash2(wx, wy, 13);
+/**
+ * How a tree on a given tile looks: species, size, tone and a small offset so forests are not a
+ * grid. dep is how deep in the wood the tile lies (1 at the edge, 3 well inside): young trees,
+ * birches and undergrowth at the margin, big dark crowns that overlap inside.
+ */
+function treeLook(wx: number, wy: number, dep: number) {
+  const h1 = hash2(wx, wy, 11), h2 = hash2(wx, wy, 12), h3 = hash2(wx, wy, 13), h4 = hash2(wx, wy, 14);
+  const d = Math.max(1, dep);
   const pine = nz(wx * 0.09 + 3, wy * 0.09 + 8) + (h1 - 0.5) * 0.3 > 0.58;
-  let v = pine ? 6 + ((h2 * 3) | 0) : h3 < 0.07 ? 5 : h3 < 0.13 ? 9 : h3 > 0.94 ? 10 : (h2 * 5) | 0;
+  let v = pine ? 6 + ((h2 * 3) | 0) : h3 < (d === 1 ? 0.16 : 0.05) ? 5 : h3 < 0.2 && d > 1 ? 9 : h3 > 0.95 ? 10 : (h2 * 5) | 0;
   if (v === 4 && h1 > 0.22) v = 1; // apple trees are a rare find
-  return { v, ox: (h2 - 0.5) * 12, oy: (h3 - 0.5) * 9, s: 0.86 + h1 * 0.36 };
+  if (d === 1 && pine && h4 < 0.3) v = 7; // the smaller spruce at the edge
+  const s = d === 1 ? 0.78 + h1 * 0.24 : d === 2 ? 0.94 + h1 * 0.24 : 1.1 + h1 * 0.32;
+  return { v, ox: (h2 - 0.5) * 16 + (hash2(wx, wy, 15) - 0.5) * 6, oy: (hash2(wx, wy, 16) - 0.5) * 14, s, deep: d >= 3 ? 1 : 0, shrub: d === 1 && h4 > 0.28 ? ((h4 * 7) | 0) % 3 : -1 };
 }
 
 export class Renderer {
@@ -121,6 +128,24 @@ export class Renderer {
   private frame = 0;
   private lastT = 0;
   private fresh = true;
+  private depthMap: Uint8Array | null = null;
+  private depthOf: Uint8Array | null = null;
+  /** How deep each tile lies in the original woods: 0 open, 1 edge, 2 next row in, 3 inside. Fixed for a map, so trees keep their size when a neighbour is felled. */
+  private forestDepth(g: Game): Uint8Array {
+    const f = g.map.forest as unknown as Uint8Array;
+    if (this.depthOf === f && this.depthMap) return this.depthMap;
+    const d = new Uint8Array(N);
+    for (let i = 0; i < N; i++) d[i] = f[i] ? 3 : 0;
+    for (let pass = 1; pass <= 2; pass++) for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const i = y * W + x;
+      if (d[i] <= pass) continue;
+      let edge = false;
+      for (let dy = -1; dy <= 1 && !edge; dy++) for (let dx = -1; dx <= 1; dx++) { const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue; if (d[yy * W + xx] < pass) { edge = true; break; } }
+      if (edge) d[i] = pass;
+    }
+    this.depthMap = d; this.depthOf = f;
+    return d;
+  }
   private mini: HTMLCanvasElement;
   private miniBase: HTMLCanvasElement;
   private miniBaseAt = -1e9;
@@ -227,7 +252,12 @@ export class Renderer {
         if (n4 > 0.58) { const q = Math.min(1, (n4 - 0.58) * 3); r += 12 * q; gg += 6 * q; b -= 2 * q; } else if (n4 < 0.4) { const q = Math.min(1, (0.4 - n4) * 2.6); r -= 9 * q; gg -= 3 * q; b -= 3 * q; }
         const hv = (fh[k] * w00 + fh[k + 1] * w10 + fh[k + G] * w01 + fh[k + G + 1] * w11), s = (hv - 0.5) * 18; r += s; gg += s; b += s * 0.6;
         const fv = (ff[k] * w00 + ff[k + 1] * w10 + ff[k + G] * w01 + ff[k + G + 1] * w11);
-        if (fv > 0.05) { const q = Math.min(1, fv) * 0.6; r += (54 - r) * q; gg += (82 - gg) * q; b += (44 - b) * q; }
+        if (fv > 0.05) {
+          // the floor of the wood: dark moss under the trees, drifts of brown leaf litter
+          const q = Math.min(1, fv * 1.15) * 0.82, lit = sstep(0.45, 0.7, nz(gxp * 0.06 + 90, gyp * 0.06 + 31));
+          const fr = 50 + lit * 30 + (n1 - 0.5) * 10, fg = 66 + lit * 6 + (n1 - 0.5) * 10, fb = 36 + lit * 4;
+          r += (fr - r) * q; gg += (fg - gg) * q; b += (fb - b) * q;
+        }
         // sandy banks that come and go along the shore instead of a ribbon of constant width
         // (the sand itself is laid in the detail pass so its edge can be crisp: here only how much)
         const av = (fa[k] * w00 + fa[k + 1] * w10 + fa[k + G] * w01 + fa[k + G + 1] * w11), near = (fwb[k] * w00 + fwb[k + 1] * w10 + fwb[k + G] * w01 + fwb[k + G + 1] * w11);
@@ -412,7 +442,29 @@ export class Renderer {
       }
       if (det <= 0) continue;
       const near = (tt: number) => T(wx - 1, wy) === tt || T(wx + 1, wy) === tt || T(wx, wy - 1) === tt || T(wx, wy + 1) === tt;
-      if (t === T_GRASS) {
+      if (t === T_GRASS && g.map.forest[wy * W + wx]) {
+        // the floor of the wood: fallen leaves, ferns, moss and the odd dead branch
+        for (let k2 = 0; k2 < (det === 2 ? 9 : 4); k2++) {
+          const lx = px + hash2(wx, wy, 140 + k2) * 32, ly = py + hash2(wx, wy, 150 + k2) * 32, q = hash2(wx, wy, 160 + k2);
+          x.fillStyle = q > 0.66 ? 'rgba(150,104,52,0.55)' : q > 0.33 ? 'rgba(120,96,48,0.5)' : 'rgba(176,138,64,0.45)';
+          x.beginPath(); x.ellipse(lx, ly, 1.3, 0.8, q * 6, 0, 6.3); x.fill();
+        }
+        if (h1 < (det === 2 ? 0.5 : 0.3)) {
+          // a fern: fronds fanning out from the root, lit on the left
+          const fx2 = px + 6 + h2 * 20, fy2 = py + 10 + h3 * 16;
+          x.fillStyle = 'rgba(0,0,0,0.2)'; x.beginPath(); x.ellipse(fx2 + 1.5, fy2 + 0.8, 6, 2, 0, 0, 6.3); x.fill();
+          for (let k2 = 0; k2 < 6; k2++) {
+            const a = Math.PI * (1.08 + k2 * 0.17), len = 5 + hash2(wx, wy, 170 + k2) * 3, ex = fx2 + Math.cos(a) * len, ey = fy2 + Math.sin(a) * len * 0.75;
+            x.strokeStyle = k2 < 3 ? '#5e8a3c' : '#3f6a2c'; x.lineWidth = 1.1; x.beginPath(); x.moveTo(fx2, fy2); x.quadraticCurveTo((fx2 + ex) / 2, (fy2 + ey) / 2 - 1.6, ex, ey); x.stroke();
+          }
+        } else if (h1 > 0.9 && det === 2) {
+          // a fallen branch
+          const bx2 = px + 5 + h2 * 16, by2 = py + 10 + h3 * 16, l = 8 + h2 * 6;
+          x.strokeStyle = 'rgba(0,0,0,0.25)'; x.lineWidth = 2; x.beginPath(); x.moveTo(bx2 + 0.8, by2 + 1); x.lineTo(bx2 + l + 0.8, by2 - 2); x.stroke();
+          x.strokeStyle = '#6a4c2e'; x.lineWidth = 1.6; x.beginPath(); x.moveTo(bx2, by2); x.lineTo(bx2 + l, by2 - 3); x.moveTo(bx2 + l * 0.6, by2 - 1.8); x.lineTo(bx2 + l * 0.7, by2 - 5); x.stroke();
+        }
+        if (h3 > 0.7) { x.fillStyle = 'rgba(70,110,50,0.35)'; x.beginPath(); x.ellipse(px + 8 + h1 * 16, py + 8 + h2 * 16, 4 + h3 * 3, 2 + h1, 0, 0, 6.3); x.fill(); } // moss
+      } else if (t === T_GRASS) {
         const n = det === 2 ? 3 : 1;
         // tufts
         for (let k2 = 0; k2 < n; k2++) {
@@ -617,12 +669,12 @@ export class Renderer {
     this.decor(x, g, cx, cy, far);
     if (far) {
       // zoomed out, trees are part of the picture (including the row beyond each edge so crowns are not cut)
-      const s = g.s;
+      const s = g.s, dmap = this.forestDepth(g);
       for (let ty = -1; ty <= CH + 2; ty++) for (let tx = -2; tx <= CH; tx++) {
         const wx = cx * CH + tx, wy = cy * CH + ty;
         if (wx < 0 || wy < 0 || wx >= W || wy >= H) continue;
         const k = s.treeKind[wy * W + wx];
-        if (k === 1) { const L = treeLook(wx, wy); x.drawImage(treeSprite(L.v, 0, this.gfx.shadows), tx * TILE + 16 + L.ox - TREE_FOOT.x * L.s, ty * TILE + 26 + L.oy - TREE_FOOT.y * L.s, TREE_W * L.s, TREE_H * L.s); }
+        if (k === 1) { const L = treeLook(wx, wy, dmap[wy * W + wx]); x.drawImage(treeSprite(L.v, 0, this.gfx.shadows, L.deep), tx * TILE + 16 + L.ox - TREE_FOOT.x * L.s, ty * TILE + 26 + L.oy - TREE_FOOT.y * L.s, TREE_W * L.s, TREE_H * L.s); if (L.shrub >= 0) x.drawImage(shrubSprite(L.shrub, this.gfx.shadows), tx * TILE + 2 + L.ox * 0.6, ty * TILE + 10, TILE, TILE); }
         else if (k) x.drawImage(groundPlant(k, this.gfx.shadows), tx * TILE, ty * TILE, TILE, TILE);
       }
       this.farDirty.delete(key);
@@ -669,6 +721,36 @@ export class Renderer {
     const t0 = performance.now();
     this.paint(g, cam, alpha, o);
     this.drawMs = performance.now() - t0;
+    this.prewarm(g, t0);
+  }
+
+  // ------------------------------------------------------------------ building pictures ahead of time
+  /** Each player's civilization and age as last seen, so an age-up can be noticed. */
+  private seenAge: string[] = [];
+  private warmQ: [string, string, string, number][] = [];
+  /**
+   * Buildings are redrawn in the style of their owner's age. When a player starts or advances,
+   * queue every building type for that look and paint one per quiet frame, so the first sight of
+   * a building never stalls a frame; the pictures of the age left behind are dropped.
+   */
+  private prewarm(g: Game, t0: number) {
+    const ps = g.s.players;
+    for (let i = 0; i < ps.length; i++) {
+      const p = ps[i], key = `${p.civ}|${p.color}|${p.age}`;
+      if (this.seenAge[i] === key) continue;
+      const old = this.seenAge[i];
+      this.seenAge[i] = key;
+      if (old) {
+        const [civ, , a] = old.split('|');
+        if (!ps.some((q) => q.civ === civ && String(q.age) === a)) forgetBuildingAge(civ, +a);
+      }
+      for (const t of Object.keys(BUILDINGS)) if (!BUILDINGS[t].walkable) this.warmQ.push([t, p.civ, p.color, p.age]);
+    }
+    // one picture per frame, and only when the frame left room for it
+    if (this.warmQ.length && performance.now() - t0 < 6) {
+      const [t, civ, color, age] = this.warmQ.shift()!;
+      if (ps.some((p) => p.civ === civ && p.age === age)) buildingSprite(t, civ, color, 0, BUILDINGS[t].wall ? 'h' : '', age);
+    }
   }
   private paint(g: Game, cam: Camera, alpha: number, o: DrawOpts) {
     const ctx = this.ctx, gfx = this.gfx;
@@ -772,7 +854,9 @@ export class Renderer {
     for (const b of s.buildings) {
       if (b.x + b.w < vx0 - 1 || b.x > vx1 + 1 || b.y + b.h < vy0 - 2 || b.y > vy1 + 3) continue;
       if (b.owner !== 0 && !(b.seen & 1)) continue;
-      list.push({ y: BUILDINGS[b.type].walkable ? -1 : b.y + b.h - 0.01, b });
+      // a gate in a north-south wall goes over the wall segment below it, whose stakes reach up into the gate's tile
+      const cfgB = BUILDINGS[b.type];
+      list.push({ y: cfgB.walkable ? -1 : b.y + b.h - 0.01 + (cfgB.gate && this.wallVariant(g, b) === 'v' ? 1.02 : 0), b });
     }
     for (const u of s.units) {
       if (u.inside || u.dead || u.x < vx0 - 1 || u.x > vx1 + 1 || u.y < vy0 - 1 || u.y > vy1 + 2) continue;
@@ -789,7 +873,7 @@ export class Renderer {
         if (!b || b.progress < 1) continue;
         const cfg = BUILDINGS[b.type];
         if (cfg.wall || cfg.walkable) continue;
-        ctx.drawImage(buildingShadow(b.type, s.players[b.owner].civ), sx(b.x), sy(b.y) - BTOP * k, (b.w * TILE + SHADOW_PAD) * k, (b.h * TILE + BTOP) * k);
+        ctx.drawImage(buildingShadow(b.type, s.players[b.owner].civ, '', s.players[b.owner].age), sx(b.x), sy(b.y) - BTOP * k, (b.w * TILE + SHADOW_PAD) * k, (b.h * TILE + BTOP) * k);
       }
       ctx.globalAlpha = 1;
     }
@@ -797,16 +881,18 @@ export class Renderer {
     const flush = (limit: number) => { while (li < list.length && list[li].y < limit) { const e = list[li++]; if (e.b) this.drawBuilding(g, e.b, o, sx, sy, ts, anim, colors); else this.drawUnit(g, e.u!, e.y, o, sx, sy, ts, alpha, anim, colors); } };
     if (!farLod) {
       const tx0 = Math.max(0, vx0 - 2), tx1 = Math.min(W - 1, vx1 + 1), ty1 = Math.min(H - 1, vy1 + 3);
-      const sway = gfx.envAnim;
+      const sway = gfx.envAnim, dmap = this.forestDepth(g);
       for (let ty = Math.max(0, vy0 - 1); ty <= ty1; ty++) {
         flush(ty + 0.8);
         const row = ty * W;
         for (let tx = tx0; tx <= tx1; tx++) {
           const i = row + tx;
           if (s.treeKind[i] !== 1 || !exp[i]) continue;
-          const L = treeLook(tx, ty);
+          const L = treeLook(tx, ty, dmap[i]);
           const sw = sway ? [-1, 0, 1, 0][Math.floor(anim * 1.15 + tx * 0.37 + ty * 0.23) & 3] : 0;
-          ctx.drawImage(treeSprite(L.v, sw, gfx.shadows), sx(tx + 0.5) + (L.ox - TREE_FOOT.x * L.s) * k, sy(ty + 0.8) + (L.oy - TREE_FOOT.y * L.s) * k, TREE_W * L.s * k, TREE_H * L.s * k);
+          ctx.drawImage(treeSprite(L.v, sw, gfx.shadows, L.deep), sx(tx + 0.5) + (L.ox - TREE_FOOT.x * L.s) * k, sy(ty + 0.8) + (L.oy - TREE_FOOT.y * L.s) * k, TREE_W * L.s * k, TREE_H * L.s * k);
+          // undergrowth along the margin of the wood, in front of the trunk
+          if (L.shrub >= 0) ctx.drawImage(shrubSprite(L.shrub, gfx.shadows), sx(tx) + (2 + L.ox * 0.6) * k, sy(ty) + 10 * k, ts, ts);
         }
       }
     }
@@ -926,7 +1012,7 @@ export class Renderer {
     for (const gh of o.ghost) {
       const cfg = BUILDINGS[gh.type];
       ctx.globalAlpha = 0.6;
-      ctx.drawImage(buildingSprite(gh.type, s.players[0].civ, colors[0]), sx(gh.x), sy(gh.y) - BTOP * k, cfg.w * ts, (cfg.h * TILE + BTOP) * k);
+      ctx.drawImage(buildingSprite(gh.type, s.players[0].civ, colors[0], 0, '', s.players[0].age), sx(gh.x), sy(gh.y) - BTOP * k, cfg.w * ts, (cfg.h * TILE + BTOP) * k);
       ctx.globalAlpha = 1;
       ctx.fillStyle = gh.ok ? 'rgba(60,220,80,0.3)' : 'rgba(230,50,40,0.42)'; ctx.fillRect(sx(gh.x), sy(gh.y), cfg.w * ts, cfg.h * ts);
       ctx.strokeStyle = gh.ok ? '#4cff66' : '#ff4a3a'; ctx.lineWidth = 2; ctx.strokeRect(sx(gh.x), sy(gh.y), cfg.w * ts, cfg.h * ts);
@@ -961,24 +1047,38 @@ export class Renderer {
     const hz = at(b.x - 1, b.y) || at(b.x + 1, b.y), vt = at(b.x, b.y - 1) || at(b.x, b.y + 1);
     return vt && hz ? 'x' : vt ? 'v' : 'h';
   }
+  /** Which of the four crops a field at (x, y) grows: hashed from its position, then turned to differ from the fields to its left and above. */
+  private farmVariant(g: Game, x: number, y: number, depth: number): number {
+    let v = Math.floor(hash2(x, y, 57) * 4) & 3;
+    if (depth > 6) return v;
+    const taken: number[] = [];
+    for (const [tx, ty] of [[x - 1, y + 1], [x + 1, y - 1], [x - 1, y - 1]]) {
+      if (tx < 0 || ty < 0 || tx >= W || ty >= H) continue;
+      const id = g.tileB[ty * W + tx], nb = id ? g.buildings.get(id) : undefined;
+      if (nb && nb.type === 'farm' && (nb.x < x || nb.y < y)) taken.push(this.farmVariant(g, nb.x, nb.y, depth + 1));
+    }
+    for (let i = 0; i < 3 && taken.includes(v); i++) v = (v + 1) & 3;
+    return v;
+  }
   private drawBuilding(g: Game, b: Building, o: DrawOpts, sx: (x: number) => number, sy: (y: number) => number, ts: number, now: number, colors: string[]) {
     const ctx = this.ctx, gfx = this.gfx, k = ts / TILE;
-    const cfg = BUILDINGS[b.type], civ = g.s.players[b.owner].civ, color = colors[b.owner];
+    const cfg = BUILDINGS[b.type], civ = g.s.players[b.owner].civ, color = colors[b.owner], age = g.s.players[b.owner].age;
     const dx = sx(b.x), dy = sy(b.y) - BTOP * k, dw = b.w * ts, dh = (b.h * TILE + BTOP) * k;
     const small = ts < 13;
     if (b.progress < 1) {
       // the building goes up in visible stages
       const stage = b.progress < 0.25 ? 0 : b.progress < 0.62 ? 1 : 2;
-      ctx.drawImage(constructionSprite(b.type, civ, color, stage), dx, dy, dw, dh);
+      ctx.drawImage(constructionSprite(b.type, civ, color, stage, age), dx, dy, dw, dh);
       bar(ctx, dx + dw * 0.1, sy(b.y + b.h) - 6, dw * 0.8, 4, b.progress, '#e8c04a');
     } else {
       const f = b.hp / buildingMaxHp(g, b);
       const dmg = cfg.wall ? (f < 0.4 ? 1 : 0) : f < 0.33 ? 2 : f < 0.66 ? 1 : 0;
-      // farms: one of four fields chosen by position (fields side by side always differ), or stubble once worked out
-      const variant = cfg.wall && !cfg.gate ? this.wallVariant(g, b) : b.type === 'farm' ? 'f' + ((((b.x / 3) | 0) + 2 * ((b.y / 3) | 0)) % 4) + (b.food <= 0 ? 'e' : '') : '';
-      ctx.drawImage(buildingSprite(b.type, civ, color, dmg, variant), dx, dy, dw, dh);
+      // farms: one of four fields chosen from a hash of the position, never the same as the field
+      // beside or above it; stubble once worked out
+      const variant = cfg.wall ? this.wallVariant(g, b) : b.type === 'farm' ? 'f' + this.farmVariant(g, b.x, b.y, 0) + (b.food <= 0 ? 'e' : '') : '';
+      ctx.drawImage(buildingSprite(b.type, civ, color, dmg, variant, age), dx, dy, dw, dh);
       if (!small && !cfg.wall && !cfg.walkable) {
-        const meta = buildingMeta(b.type, civ);
+        const meta = buildingMeta(b.type, civ, age);
         // windmill sails
         if (meta.mill) {
           const [mx, my, len] = meta.mill, cx = dx + mx * k, cy = dy + my * k, a0 = gfx.envAnim ? now * 0.7 + b.id : 0.5;

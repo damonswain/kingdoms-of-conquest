@@ -20,11 +20,11 @@ export function canvas(w: number, h: number, scale = S): [HTMLCanvasElement, Ctx
   return [c, x];
 }
 
-/** Lighten (f > 0, towards white) or darken (f < 0, towards black) a #rrggbb colour. */
+/** Lighten (f > 0, towards white) or darken (f < 0, towards black) a #rrggbb colour; returns #rrggbb. */
 export function shade(hex: string, f: number): string {
   const n = parseInt(hex.slice(1), 16);
   const ch = (v: number) => Math.max(0, Math.min(255, Math.round(f >= 0 ? v + (255 - v) * f : v * (1 + f))));
-  return `rgb(${ch(n >> 16)},${ch((n >> 8) & 255)},${ch(n & 255)})`;
+  return '#' + ((1 << 24) | (ch(n >> 16) << 16) | (ch((n >> 8) & 255) << 8) | ch(n & 255)).toString(16).slice(1); // #rrggbb, so it can be shaded or mixed again
 }
 /** Blend two #rrggbb colours; returns #rrggbb so the result can be shaded again. */
 export function mix(a: string, b: string, t: number): string {
@@ -56,7 +56,7 @@ export const PAL = {
  * Coursed masonry: blocks of uneven width, each a slightly different tone with a lit top
  * edge, set in darker mortar. `col` must be #rrggbb.
  */
-export function masonry(x: Ctx, px: number, py: number, w: number, h: number, col: string, seed = 1, course = 4.4) {
+export function masonry(x: Ctx, px: number, py: number, w: number, h: number, col: string, seed = 1, course = 4.4, bws = 1) {
   if (w <= 0 || h <= 0) return;
   x.save();
   x.beginPath(); x.rect(px, py, w, h); x.clip();
@@ -64,9 +64,9 @@ export function masonry(x: Ctx, px: number, py: number, w: number, h: number, co
   const rows = Math.ceil(h / course);
   for (let r = 0; r < rows; r++) {
     const y = py + r * course;
-    let bx = px - hash(seed + r * 3, 11) * 6;
+    let bx = px - hash(seed + r * 3, 11) * 6 * bws;
     for (let c = 0; bx < px + w; c++) {
-      const bw = 5 + hash(seed * 7 + r * 13, c) * 5.5;
+      const bw = (5 + hash(seed * 7 + r * 13, c) * 5.5) * bws;
       const t = hash(seed + r * 31, c * 17 + 5);
       x.fillStyle = shade(col, (t - 0.5) * 0.22 + (t > 0.93 ? -0.1 : 0));
       x.fillRect(bx + 0.3, y + 0.3, bw - 0.6, course - 0.6);
