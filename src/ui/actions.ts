@@ -55,6 +55,7 @@ const ids = (us: Unit[]) => us.map((u) => u.id);
 const needVil = (app: App): string => (vils(app).length ? '' : 'No villager selected.');
 const needMil = (app: App): string => (soldiers(app).length ? '' : 'No soldiers selected.');
 const needUnits = (app: App): string => (app.myUnits().length ? '' : 'No units selected.');
+const needOwn = (app: App): string => (app.myUnits().length || app.selBuildings().length ? '' : 'Nothing of yours is selected.');
 export function lacking(g: Game, cost: Cost): string {
   for (const r of RES) if ((cost[r] ?? 0) > g.human.res[r] + 1e-6) return `Insufficient ${r}.`;
   return '';
@@ -144,11 +145,25 @@ def({ id: 'select.delete', name: 'Delete selected', desc: 'Dismiss the selected 
   run: (app) => { const g = G(app); for (const id of app.sel.slice()) { const u = g.units.get(id), b = g.buildings.get(id); if ((u && u.owner === 0) || (b && b.owner === 0)) cmd.deleteEntity(g, id); } app.select([]); } });
 
 // ------------------------------------------------------------------ control groups
+/** What a control group would select now: its units in the field and the player's own standing buildings. */
+export function groupMembers(g: Game, n: number): number[] {
+  return (g.s.groups[n] ?? []).filter((id) => {
+    const u = g.units.get(id);
+    if (u) return !u.dead && !u.inside;
+    const b = g.buildings.get(id);
+    return !!b && !b.dead && b.owner === 0;
+  });
+}
 for (let n = 0; n <= 9; n++) {
   def({ id: `group.select.${n}`, name: `Select control group ${n}`, desc: 'Press twice to centre the camera on it.', group: 'Control groups', ctx: ['global'], keys: { global: String(n) }, minimal: true, run: (app) => app.recallGroup(n, false) });
   def({ id: `group.add.${n}`, name: `Add control group ${n} to the selection`, group: 'Control groups', ctx: ['global'], keys: { global: `Shift+${n}` }, run: (app) => app.recallGroup(n, true) });
-  def({ id: `group.assign.${n}`, name: `Assign control group ${n}`, group: 'Control groups', ctx: ['global'], keys: { global: [`Ctrl+${n}`, `Alt+${n}`] }, minimal: true, check: needUnits,
-    run: (app) => { const g = G(app); g.s.groups[n] = ids(app.myUnits()); app.note(`Group ${n} assigned (${g.s.groups[n].length} units).`, 'info'); } });
+  def({ id: `group.assign.${n}`, name: `Assign control group ${n}`, desc: 'Units and your own buildings: recall a barracks with its number and train from it.', group: 'Control groups', ctx: ['global'], keys: { global: [`Ctrl+${n}`, `Alt+${n}`] }, minimal: true, check: needOwn,
+    run: (app) => {
+      const g = G(app), us = ids(app.myUnits()), bs = app.selBuildings().map((b) => b.id);
+      g.s.groups[n] = [...us, ...bs];
+      const what = [us.length ? `${us.length} unit${us.length === 1 ? '' : 's'}` : '', bs.length ? `${bs.length} building${bs.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ');
+      app.note(`Group ${n} assigned (${what}).`, 'info');
+    } });
 }
 
 // ------------------------------------------------------------------ military commands
@@ -291,7 +306,7 @@ def({ id: 'rally.defense', name: 'New units join the defense', desc: 'Their post
 def({ id: 'rally.group', name: 'New units join a control group (cycle)', desc: 'Cycles through your existing control groups, then off.', group: 'Unit production', ctx: BLD, icon: '#', check: needProducer,
   run: (app) => {
     const g = G(app), bs = producers(app);
-    const live = g.s.groups.map((l, i) => (l && l.some((id) => g.units.has(id)) ? i : -1)).filter((i) => i >= 0);
+    const live = g.s.groups.map((l, i) => (l && l.some((id) => g.units.has(id) || g.buildings.has(id)) ? i : -1)).filter((i) => i >= 0);
     if (!live.length) { app.note('Create a control group first (Ctrl + number).', 'bad'); return; }
     const cur = bs[0].rallyMode === 'group' ? live.indexOf(bs[0].rallyGroup ?? -1) : -1;
     const next = cur + 1 < live.length ? live[cur + 1] : -1;

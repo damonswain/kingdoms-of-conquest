@@ -114,6 +114,7 @@ export function destroyBuilding(g: Game, b: Building, silent = false) {
   const k = g.s.buildings.indexOf(b);
   if (k >= 0) g.s.buildings.splice(k, 1);
   ejectAll(g, b, true);
+  g.pruneGroups();
   if (!silent) {
     p.stats.lostBuildings++;
     g.push({ t: 'fx', kind: 'rubble', x: b.x + b.w / 2, y: b.y + b.h / 2 });
