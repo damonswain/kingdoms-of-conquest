@@ -37,10 +37,10 @@ export function unitIcon(type: string, color: string, rank = 0): string {
   if (!u) { u = unitPortrait(type, color, rank).toDataURL(); urlCache.set(k, u); }
   return u;
 }
-export function buildingIcon(type: string, civ: string, color: string): string {
-  const k = `b${type}${civ}${color}`;
+export function buildingIcon(type: string, civ: string, color: string, age = 2): string {
+  const k = `b${type}${civ}${color}${age}`;
   let u = urlCache.get(k);
-  if (!u) { u = buildingSprite(type, civ, color).toDataURL(); urlCache.set(k, u); }
+  if (!u) { u = buildingSprite(type, civ, color, 0, '', age).toDataURL(); urlCache.set(k, u); }
   return u;
 }
 export function costHtml(c: Cost, g?: Game): string {
@@ -334,7 +334,7 @@ export class Hud {
   private buildingInfo(g: Game, bs: Building[]): string {
     const b = bs[0];
     const cfg = BUILDINGS[b.type], p = g.s.players[b.owner], max = buildingMaxHp(g, b);
-    let h = `<div class="portrait"><img src="${buildingIcon(b.type, p.civ, p.color)}"></div><div class="idata">`;
+    let h = `<div class="portrait"><img src="${buildingIcon(b.type, p.civ, p.color, p.age)}"></div><div class="idata">`;
     if (bs.length > 1) {
       h += `<div class="iname">${bs.length} × ${cfg.name}</div><div class="ismall dim">Orders are shared: training is spread over the shortest queues.</div><div class="bgrid">`;
       for (const x of bs.slice(0, 30)) h += `<div class="bcell" data-act="pickb" data-id="${x.id}" data-tip="Select only this one">${this.hpBar(x.hp / buildingMaxHp(g, x))}<span>${x.queue.length || ''}</span></div>`;
@@ -465,7 +465,7 @@ export class Hud {
       const fire = c.attack ? `<br><span class="dim">Attack ${c.attack.dmg} · range ${c.attack.range}</span>` : '';
       const trains = c.trains ? `<br><span class="dim">Trains: ${c.trains.filter((t) => !UNITS[t].unique || UNITS[t].unique === p.civ).map((t) => UNITS[t].name).join(', ')}</span>` : '';
       const civ = c.wall && CIVS[p.civ].wallHp !== 1 ? `<br><span class="good">${CIVS[p.civ].name}: ${pct(CIVS[p.civ].wallHp)} wall health</span>` : c.attack && CIVS[p.civ].buildingAttack !== 1 ? `<br><span class="good">${CIVS[p.civ].name}: ${pct(CIVS[p.civ].buildingAttack)} damage</span>` : '';
-      out.push(this.act(cat, `build.${type}`, { label: c.name, img: buildingIcon(type, p.civ, p.color), tip: `<b>${c.name}</b>{key}<br>${costHtml(c.cost, g)} · builds in ${Math.round(c.buildTime / s.buildSpeed)}s (one villager)<br>${c.desc}<br><span class="dim">Health ${c.hp}</span>${fire}${trains}${heal}${civ}${c.age > 0 ? `<br><span class="dim">Requires the ${AGE_NAMES[c.age]}.</span>` : ''}` }));
+      out.push(this.act(cat, `build.${type}`, { label: c.name, img: buildingIcon(type, p.civ, p.color, p.age), tip: `<b>${c.name}</b>{key}<br>${costHtml(c.cost, g)} · builds in ${Math.round(c.buildTime / s.buildSpeed)}s (one villager)<br>${c.desc}<br><span class="dim">Health ${c.hp}</span>${fire}${trains}${heal}${civ}${c.age > 0 ? `<br><span class="dim">Requires the ${AGE_NAMES[c.age]}.</span>` : ''}` }));
     }
     return out;
   }

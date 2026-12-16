@@ -13,7 +13,7 @@ import { UNITS, unitRadius } from '../config/units';
 import { BUILDINGS } from '../config/buildings';
 import { RANK_COLORS, RANK_NAMES } from '../config/veterans';
 import { unitStats, buildingMaxHp } from '../entities/stats';
-import { unitStrip, unitGeom, workFrame, windupTime, WALK0, WALKN, buildingSprite, buildingShadow, buildingMeta, constructionSprite, nodeSprite, treeSprite, groundPlant, carrySprite, shadowBlob, shade, BTOP, SHADOW_PAD, TREE_W, TREE_H, TREE_FOOT } from './sprites';
+import { unitStrip, unitGeom, workFrame, windupTime, WALK0, WALKN, buildingSprite, buildingShadow, buildingMeta, constructionSprite, forgetBuildingAge, nodeSprite, treeSprite, groundPlant, carrySprite, shadowBlob, shade, BTOP, SHADOW_PAD, TREE_W, TREE_H, TREE_FOOT } from './sprites';
 import { hash2 } from '../core/rng';
 
 export const TILE = 32;
@@ -669,6 +669,36 @@ export class Renderer {
     const t0 = performance.now();
     this.paint(g, cam, alpha, o);
     this.drawMs = performance.now() - t0;
+    this.prewarm(g, t0);
+  }
+
+  // ------------------------------------------------------------------ building pictures ahead of time
+  /** Each player's civilization and age as last seen, so an age-up can be noticed. */
+  private seenAge: string[] = [];
+  private warmQ: [string, string, string, number][] = [];
+  /**
+   * Buildings are redrawn in the style of their owner's age. When a player starts or advances,
+   * queue every building type for that look and paint one per quiet frame, so the first sight of
+   * a building never stalls a frame; the pictures of the age left behind are dropped.
+   */
+  private prewarm(g: Game, t0: number) {
+    const ps = g.s.players;
+    for (let i = 0; i < ps.length; i++) {
+      const p = ps[i], key = `${p.civ}|${p.color}|${p.age}`;
+      if (this.seenAge[i] === key) continue;
+      const old = this.seenAge[i];
+      this.seenAge[i] = key;
+      if (old) {
+        const [civ, , a] = old.split('|');
+        if (!ps.some((q) => q.civ === civ && String(q.age) === a)) forgetBuildingAge(civ, +a);
+      }
+      for (const t of Object.keys(BUILDINGS)) if (!BUILDINGS[t].walkable) this.warmQ.push([t, p.civ, p.color, p.age]);
+    }
+    // one picture per frame, and only when the frame left room for it
+    if (this.warmQ.length && performance.now() - t0 < 6) {
+      const [t, civ, color, age] = this.warmQ.shift()!;
+      if (ps.some((p) => p.civ === civ && p.age === age)) buildingSprite(t, civ, color, 0, BUILDINGS[t].wall ? 'h' : '', age);
+    }
   }
   private paint(g: Game, cam: Camera, alpha: number, o: DrawOpts) {
     const ctx = this.ctx, gfx = this.gfx;
@@ -789,7 +819,7 @@ export class Renderer {
         if (!b || b.progress < 1) continue;
         const cfg = BUILDINGS[b.type];
         if (cfg.wall || cfg.walkable) continue;
-        ctx.drawImage(buildingShadow(b.type, s.players[b.owner].civ), sx(b.x), sy(b.y) - BTOP * k, (b.w * TILE + SHADOW_PAD) * k, (b.h * TILE + BTOP) * k);
+        ctx.drawImage(buildingShadow(b.type, s.players[b.owner].civ, '', s.players[b.owner].age), sx(b.x), sy(b.y) - BTOP * k, (b.w * TILE + SHADOW_PAD) * k, (b.h * TILE + BTOP) * k);
       }
       ctx.globalAlpha = 1;
     }
@@ -926,7 +956,7 @@ export class Renderer {
     for (const gh of o.ghost) {
       const cfg = BUILDINGS[gh.type];
       ctx.globalAlpha = 0.6;
-      ctx.drawImage(buildingSprite(gh.type, s.players[0].civ, colors[0]), sx(gh.x), sy(gh.y) - BTOP * k, cfg.w * ts, (cfg.h * TILE + BTOP) * k);
+      ctx.drawImage(buildingSprite(gh.type, s.players[0].civ, colors[0], 0, '', s.players[0].age), sx(gh.x), sy(gh.y) - BTOP * k, cfg.w * ts, (cfg.h * TILE + BTOP) * k);
       ctx.globalAlpha = 1;
       ctx.fillStyle = gh.ok ? 'rgba(60,220,80,0.3)' : 'rgba(230,50,40,0.42)'; ctx.fillRect(sx(gh.x), sy(gh.y), cfg.w * ts, cfg.h * ts);
       ctx.strokeStyle = gh.ok ? '#4cff66' : '#ff4a3a'; ctx.lineWidth = 2; ctx.strokeRect(sx(gh.x), sy(gh.y), cfg.w * ts, cfg.h * ts);
@@ -963,22 +993,22 @@ export class Renderer {
   }
   private drawBuilding(g: Game, b: Building, o: DrawOpts, sx: (x: number) => number, sy: (y: number) => number, ts: number, now: number, colors: string[]) {
     const ctx = this.ctx, gfx = this.gfx, k = ts / TILE;
-    const cfg = BUILDINGS[b.type], civ = g.s.players[b.owner].civ, color = colors[b.owner];
+    const cfg = BUILDINGS[b.type], civ = g.s.players[b.owner].civ, color = colors[b.owner], age = g.s.players[b.owner].age;
     const dx = sx(b.x), dy = sy(b.y) - BTOP * k, dw = b.w * ts, dh = (b.h * TILE + BTOP) * k;
     const small = ts < 13;
     if (b.progress < 1) {
       // the building goes up in visible stages
       const stage = b.progress < 0.25 ? 0 : b.progress < 0.62 ? 1 : 2;
-      ctx.drawImage(constructionSprite(b.type, civ, color, stage), dx, dy, dw, dh);
+      ctx.drawImage(constructionSprite(b.type, civ, color, stage, age), dx, dy, dw, dh);
       bar(ctx, dx + dw * 0.1, sy(b.y + b.h) - 6, dw * 0.8, 4, b.progress, '#e8c04a');
     } else {
       const f = b.hp / buildingMaxHp(g, b);
       const dmg = cfg.wall ? (f < 0.4 ? 1 : 0) : f < 0.33 ? 2 : f < 0.66 ? 1 : 0;
       // farms: one of four fields chosen by position (fields side by side always differ), or stubble once worked out
       const variant = cfg.wall && !cfg.gate ? this.wallVariant(g, b) : b.type === 'farm' ? 'f' + ((((b.x / 3) | 0) + 2 * ((b.y / 3) | 0)) % 4) + (b.food <= 0 ? 'e' : '') : '';
-      ctx.drawImage(buildingSprite(b.type, civ, color, dmg, variant), dx, dy, dw, dh);
+      ctx.drawImage(buildingSprite(b.type, civ, color, dmg, variant, age), dx, dy, dw, dh);
       if (!small && !cfg.wall && !cfg.walkable) {
-        const meta = buildingMeta(b.type, civ);
+        const meta = buildingMeta(b.type, civ, age);
         // windmill sails
         if (meta.mill) {
           const [mx, my, len] = meta.mill, cx = dx + mx * k, cy = dy + my * k, a0 = gfx.envAnim ? now * 0.7 + b.id : 0.5;

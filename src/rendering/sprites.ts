@@ -834,6 +834,19 @@ export function buildingSprite(type: string, civId: string, color: string, damag
   cache.set(key, c);
   return c;
 }
+/**
+ * Drop the cached pictures of one civilization's buildings in one age (after its owner has
+ * advanced), so the cache holds only the ages in play. Returns how many were dropped.
+ */
+export function forgetBuildingAge(civId: string, age: number): number {
+  let n = 0;
+  for (const k of [...cache.keys()]) {
+    const f = k.split('|');
+    if ((f[0] === 'b' || f[0] === 'bs' || f[0] === 'c') && f[2] === civId && f[f.length - 1] === String(age) && !(f[0] === 'b' && BUILDINGS[f[1]]?.walkable)) { cache.delete(k); n++; }
+  }
+  for (const k of [...metas.keys()]) if (k.endsWith(`|${civId}|${age}`)) metas.delete(k);
+  return n;
+}
 /** Where a building's flags, chimneys and windmill sails sit (logical sprite pixels). */
 export function buildingMeta(type: string, civId: string, age = 2): BuildingMeta {
   let m = metas.get(`${type}|${civId}|${age}`);
