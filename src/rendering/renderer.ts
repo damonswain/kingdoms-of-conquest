@@ -148,6 +148,11 @@ export class Renderer {
   private ruins: { type: string; civ: string; age: number; variant: string; x: number; y: number; t: number }[] = [];
   private parts: Particle[] = [];
   /** Arrows in flight last frame, so one that lands can leave a shaft stuck in the ground. */
+  /** Units drawn before a building that stands in front of them; shown through it as a silhouette after everything stands (seeThrough). */
+  private hidden: { img: HTMLCanvasElement; type: string; frame: number; x: number; y: number; left: boolean; color: string; bs: number[] }[] = [];
+  private occImg = new Map<number, HTMLCanvasElement>();
+  private scratch: HTMLCanvasElement | null = null;
+  private scratchM: HTMLCanvasElement | null = null;
   private flying = new Map<Projectile, { gen: number; x: number; y: number; a: number }>();
   private flyGen = 0;
   private frame = 0;
@@ -1042,6 +1047,7 @@ export class Renderer {
       }
       ctx.globalAlpha = 1;
     }
+    this.hidden.length = 0; this.occImg.clear();
     let li = 0;
     const flush = (limit: number) => { while (li < list.length && list[li].y < limit) { const e = list[li++]; if (e.b) this.drawBuilding(g, e.b, o, sx, sy, ts, anim, colors); else this.drawUnit(g, e.u!, e.y, o, sx, sy, ts, alpha, anim, colors); } };
     if (!farLod) {
@@ -1062,6 +1068,7 @@ export class Renderer {
       }
     }
     flush(1e9);
+    if (this.hidden.length) this.seeThrough(g, sx, sy, k, anim);
 
     // projectiles; an arrow that was in flight last frame and is gone now has landed
     const gen = ++this.flyGen;
@@ -1248,7 +1255,9 @@ export class Renderer {
     if (b.progress < 1) {
       // the building goes up in visible stages
       const stage = b.progress < 0.25 ? 0 : b.progress < 0.62 ? 1 : 2;
-      ctx.drawImage(constructionSprite(b.type, civ, color, stage, age, b.type === 'house' ? this.houseVariant(g, b.x, b.y) : ''), dx, dy, dw, dh);
+      const img = constructionSprite(b.type, civ, color, stage, age, b.type === 'house' ? this.houseVariant(g, b.x, b.y) : '');
+      ctx.drawImage(img, dx, dy, dw, dh);
+      if (this.hidden.length) this.occImg.set(b.id, img);
       bar(ctx, dx + dw * 0.1, sy(b.y + b.h) - 6, dw * 0.8, 4, b.progress, '#e8c04a');
     } else {
       const f = b.hp / buildingMaxHp(g, b);
@@ -1256,7 +1265,9 @@ export class Renderer {
       // farms: one of four fields chosen from a hash of the position, never the same as the field
       // beside or above it; stubble once worked out
       const variant = cfg.wall ? this.wallVariant(g, b) : b.type === 'farm' ? 'f' + this.farmVariant(g, b.x, b.y, 0) + (b.food <= 0 ? 'e' : '') : b.type === 'house' ? this.houseVariant(g, b.x, b.y) : '';
-      ctx.drawImage(buildingSprite(b.type, civ, color, dmg, variant, age), dx, dy, dw, dh);
+      const img = buildingSprite(b.type, civ, color, dmg, variant, age);
+      ctx.drawImage(img, dx, dy, dw, dh);
+      if (this.hidden.length) this.occImg.set(b.id, img); // a unit behind it is waiting to be shown through it
       if (!small && !cfg.wall && !cfg.walkable) {
         const meta = buildingMeta(b.type, civ, age, variant);
         // windmill sails
@@ -1329,6 +1340,96 @@ export class Renderer {
   }
 
   // ------------------------------------------------------------------ units
+  /**
+   * Is this unit standing behind a building that will be drawn over it? Only the few tiles just
+   * south of him are looked at (the tallest building, the castle, rises about three and a half
+   * tiles above its footprint), so the test costs a handful of array reads per unit.
+   */
+  private behind(g: Game, u: Unit, yy: number, x: number, y: number, k: number, color: string, strip: string, tool: string, frame: number) {
+    const tb = g.tileB, tx = u.x | 0, ty = u.y | 0;
+    let bs: number[] | null = null;
+    for (let dy = 0; dy <= 4; dy++) {
+      const yv = ty + dy;
+      if (yv >= H) break;
+      for (let dx = -1; dx <= 1; dx++) {
+        const xv = tx + dx;
+        if (xv < 0 || xv >= W) continue;
+        const id = tb[yv * W + xv];
+        if (!id || (bs && bs.includes(id))) continue;
+        const b = g.buildings.get(id);
+        if (!b) continue;
+        const cfg = BUILDINGS[b.type];
+        if (cfg.walkable || b.y + b.h - 0.01 <= yy) continue; // flat, or drawn before him
+        // does the picture reach up over him? (his head is about 1.4 tiles above his feet)
+        const top = b.y - btop(b.type) / TILE;
+        if (yy < top || yy - 1.45 > b.y + b.h || u.x + 0.6 < b.x || u.x - 0.6 > b.x + b.w) continue;
+        (bs ??= []).push(id);
+      }
+    }
+    // trees: a crown stands about two and a half tiles tall above its foot (row + 0.8)
+    const tk = g.s.treeKind, exp = g.s.explored;
+    for (let dy = 0; dy <= 2; dy++) {
+      const yv = ty + dy;
+      if (yv >= H || yv + 0.8 <= yy) continue;
+      for (let dx = -1; dx <= 1; dx++) {
+        const xv = tx + dx, i = yv * W + xv;
+        if (xv < 0 || xv >= W || tk[i] !== 1 || !exp[i] || Math.abs(xv + 0.5 - u.x) > 1.1) continue;
+        (bs ??= []).push(-1 - i);
+      }
+    }
+    if (!bs) return;
+    const left = u.face < 0;
+    this.hidden.push({ img: unitStrip(u.type, color, u.rank, strip, tool, false), type: u.type, frame, x, y, left, color, bs });
+  }
+
+  /**
+   * The parts of units that buildings hide, drawn over the buildings as a soft silhouette in the
+   * owner's colour: the unit's frame is filled with the colour and cut to the building's own
+   * opaque pixels, so only what is really hidden shows. Hidden units are few (those just north
+   * of a building), and each costs four small image operations.
+   */
+  private seeThrough(g: Game, sx: (x: number) => number, sy: (y: number) => number, k: number, anim: number) {
+    const ctx = this.ctx, d = this.dpr, dmap = this.forestDepth(g);
+    const sc = this.scratch ??= document.createElement('canvas'), mk = this.scratchM ??= document.createElement('canvas');
+    for (const h of this.hidden) {
+      const G = unitGeom(h.type), cw = Math.ceil(G.w * k * d), ch = Math.ceil(G.h * k * d);
+      for (const c of [sc, mk]) if (c.width < cw || c.height < ch) { c.width = Math.max(c.width, cw); c.height = Math.max(c.height, ch); }
+      const x = sc.getContext('2d')!, m = mk.getContext('2d')!;
+      const cx = h.x - (h.left ? G.w - G.fx : G.fx) * k, cy = h.y - G.fy * k;
+      // the mask: every occluder's picture over his cell (a building, or a tree: negative id = -1 - tile)
+      m.setTransform(1, 0, 0, 1, 0, 0); m.clearRect(0, 0, cw + 1, ch + 1);
+      let any = false;
+      for (const id of h.bs) {
+        let img: HTMLCanvasElement | undefined, ix: number, iy: number, iw: number, ih: number;
+        if (id < 0) {
+          const i = -1 - id, tx = i % W, ty = (i / W) | 0, L = treeLook(tx, ty, dmap[i]);
+          const sw = this.gfx.envAnim ? [-1, 0, 1, 0][Math.floor(anim * 1.15 + tx * 0.37 + ty * 0.23) & 3] : 0;
+          img = treeSprite(L.v, sw, this.gfx.shadows, L.deep);
+          ix = sx(tx + 0.5) + (L.ox - TREE_FOOT.x * L.s) * k; iy = sy(ty + 0.8) + (L.oy - TREE_FOOT.y * L.s) * k; iw = TREE_W * L.s * k; ih = TREE_H * L.s * k;
+        } else {
+          img = this.occImg.get(id); const b = g.buildings.get(id);
+          if (!img || !b) continue;
+          const bt = btop(b.type);
+          ix = sx(b.x); iy = sy(b.y) - bt * k; iw = b.w * TILE * k; ih = (b.h * TILE + bt) * k;
+        }
+        m.drawImage(img, (ix - cx) * d, (iy - cy) * d, iw * d, ih * d);
+        any = true;
+      }
+      if (!any) continue;
+      // his frame, filled with the colour and cut to the mask
+      x.setTransform(1, 0, 0, 1, 0, 0); x.globalCompositeOperation = 'source-over'; x.clearRect(0, 0, cw + 1, ch + 1);
+      if (h.left) x.setTransform(-1, 0, 0, 1, cw, 0);
+      x.drawImage(h.img, h.frame * G.w * SS, 0, G.w * SS, G.h * SS, 0, 0, cw, ch);
+      x.setTransform(1, 0, 0, 1, 0, 0);
+      x.globalCompositeOperation = 'source-in'; x.fillStyle = shade(h.color, 0.25); x.fillRect(0, 0, cw, ch);
+      x.globalCompositeOperation = 'destination-in'; x.drawImage(mk, 0, 0);
+      x.globalCompositeOperation = 'source-over';
+      ctx.globalAlpha = 0.55;
+      ctx.drawImage(sc, 0, 0, cw, ch, cx, cy, cw / d, ch / d);
+      ctx.globalAlpha = 1;
+    }
+  }
+
   /** One unit frame from its strip; units facing left use the strip's cached mirror image. */
   private blitUnit(img: HTMLCanvasElement, type: string, frame: number, x: number, y: number, k: number, left: boolean) {
     const ctx = this.ctx, G = unitGeom(type), cw = G.w * SS, ch = G.h * SS;
@@ -1396,6 +1497,7 @@ export class Renderer {
         if (carrying) { const cs = 12 * k; ctx.drawImage(carrySprite(u.carryKind!), x - u.face * 7 * k - cs / 2, y - 24 * k, cs, cs); }
         this.blitUnit(unitStrip(u.type, color, u.rank, strip, tool, gfx.vetFx), u.type, frame, x, y, k, u.face < 0);
       }
+      this.behind(g, u, yy, x, y, k, color, strip, tool, frame);
       // dust kicked up by cavalry at speed
       if (full && o.animate && gfx.particles && cfg.cls === 'cavalry' && u.moving && ((this.frame + u.id) % 8 === 0) && this.parts.length < 300) {
         const wx = u.px + (u.x - u.px) * alpha - u.face * 0.32, wy = yy - 0.02;
