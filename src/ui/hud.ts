@@ -17,7 +17,7 @@ import { killsToNext } from '../combat/veterans';
 import { unitPortrait, buildingSprite, iconDataUrl } from '../rendering/sprites';
 import { trainProblem, techProblem, techCost, trainTime } from '../systems/buildings';
 import { releaseUnit, healEta } from '../healing/garrison';
-import { volleyInfo } from '../combat/volley';
+import { volleyInfo, garrisonVillagers } from '../combat/volley';
 import { wantsRetreat } from '../healing/retreat';
 import { counterMult } from '../combat/combat';
 import * as cmd from '../core/commands';
@@ -321,13 +321,16 @@ export class Hud {
     if (!withQ.length) return '';
     const first = withQ[0].queue[0];
     h += `<div class="queue">`;
+    // one row: the first few items, then a count of the rest
+    const total = withQ.reduce((t, b) => t + b.queue.length, 0), room = total > 9 ? 8 : 9;
     let n = 0;
-    for (const b of withQ) for (let i = 0; i < b.queue.length && n < 22; i++, n++) {
+    for (const b of withQ) for (let i = 0; i < b.queue.length && n < room; i++, n++) {
       const it = b.queue[i];
       const icon = it.kind === 'unit' ? `<img src="${unitIcon(it.id, p.color)}">` : `<span class="qt">${it.kind === 'age' ? 'AGE' : 'R'}</span>`;
       const name = it.kind === 'unit' ? UNITS[it.id].name : it.kind === 'tech' ? TECHS[it.id].name : AGE_NAMES[Number(it.id)];
       h += `<div class="qi${i === 0 ? ' cur' : ''}" data-act="cancel" data-b="${b.id}" data-id="${i}" data-tip="<b>${name}</b><br>Click to cancel (full refund)">${icon}</div>`;
     }
+    if (total > n) { const lb = withQ[withQ.length - 1]; h += `<div class="qi more" data-act="cancel" data-b="${lb.id}" data-id="${lb.queue.length - 1}" data-tip="${total - n} more queued<br>Click to cancel the last one (full refund)"><span class="qt">+${total - n}</span></div>`; }
     return h + `</div><div class="xpbar"><i style="width:${(first.t / first.total) * 100}%;background:#6ab8ff"></i></div>`;
   }
 
@@ -341,7 +344,12 @@ export class Hud {
       h += '</div>' + this.queueHtml(g, bs);
       return h + '</div>';
     }
-    h += `<div class="iname">${cfg.name}</div>${b.owner !== 0 ? `<div class="isub">${esc(p.name)}</div>` : ''}<div class="hprow">${this.hpBar(b.hp / max)}<span>${Math.ceil(b.hp)}/${max}</span></div>`;
+    // a finished stronghold of ours drops the portrait so its garrison strip and fire get the full width
+    const wide = b.owner === 0 && isStronghold(b.type) && b.progress >= 1;
+    if (wide) h = `<div class="idata wide">`;
+    h += wide
+      ? `<div class="iname">${cfg.name}<span class="hpnum">${Math.ceil(b.hp)}/${max}</span></div><div class="hpthin">${this.hpBar(b.hp / max)}</div>`
+      : `<div class="iname">${cfg.name}</div>${b.owner !== 0 ? `<div class="isub">${esc(p.name)}</div>` : ''}<div class="hprow">${this.hpBar(b.hp / max)}<span>${Math.ceil(b.hp)}/${max}</span></div>`;
     if (b.progress < 1) h += `<div class="ismall">Under construction: ${Math.floor(b.progress * 100)}%</div>`;
     if (b.owner !== 0) return h + '</div>';
     const bits: string[] = [];
@@ -353,14 +361,18 @@ export class Hud {
     h += this.queueHtml(g, bs);
     if (isStronghold(b.type) && b.progress >= 1) {
       const cap = garrisonCapacity(g, b), rate = healRate(g, b);
-      h += `<div class="ismall"><b>Garrison ${b.garrison.length}/${cap}</b> · heals ${(rate * 100).toFixed(1)}%/s${b.autoRelease ? ' · auto-release' : ''}</div>`;
+      // (a Town Center holding only villagers says so on its bell line: no second count)
+      const crewOnly = !!cfg.attack && b.garrison.length > 0 && volleyInfo(g, b).crew === 'villager' && garrisonVillagers(g, b) === b.garrison.length;
+      if (!crewOnly) h += `<div class="ismall"><b>Garrison ${b.garrison.length}/${cap}</b> · heals ${(rate * 100).toFixed(1)}%/s${b.autoRelease ? ' · auto-release' : ''}</div>`;
       if (cfg.attack) h += this.volleyHtml(g, b);
-      h += `<div class="garr">`;
+      // the garrison as a strip of small portraits: health under each, click one to let it out
+      h += `<div class="gstrip">`;
       for (const id of b.garrison) {
         const u = g.units.get(id);
         if (!u) continue;
-        const st = unitStats(g, u), eta = healEta(g, b, u);
-        h += `<div class="grow"><img style="border-color:${RANK_COLORS[u.rank]}" src="${unitIcon(u.type, g.s.players[u.owner].color, u.rank)}"><div class="gname"><span>${esc(u.name)}</span>${this.hpBar(u.hp / st.maxHp)}</div><span class="geta">${eta <= 0 ? 'healed' : isFinite(eta) ? fmtTime(eta) : '—'}</span><button data-act="release" data-b="${b.id}" data-id="${u.id}" data-tip="Release ${esc(u.name)}">▸</button></div>`;
+        const st = unitStats(g, u), eta = healEta(g, b, u), f = u.hp / st.maxHp;
+        const state = eta <= 0 ? 'healed' : isFinite(eta) ? `healed in ${fmtTime(eta)}` : 'not healing here';
+        h += `<div class="gi" data-act="release" data-b="${b.id}" data-id="${u.id}" style="border-color:${RANK_COLORS[u.rank]}" data-tip="<b>${esc(u.name)}</b><br>${UNITS[u.type].name}${UNITS[u.type].military ? ' · ' + RANK_NAMES[u.rank] : ''} · ${Math.ceil(u.hp)}/${Math.ceil(st.maxHp)} · ${state}<br><span class='dim'>Click to release</span>"><img src="${unitIcon(u.type, g.s.players[u.owner].color, u.rank)}">${this.hpBar(f)}</div>`;
       }
       h += '</div>';
     }
@@ -385,7 +397,7 @@ export class Hud {
         + (v.steps.length ? `<br>Extra arrows at ${v.steps.join(', ')} villagers` : '')
         + `<br><span class='dim'>Soldiers inside do not add arrows here. Kills go to the building.</span>`;
       return `<div class="volley" data-tip="${tip}"><div class="ismall vrow"><span>${b.bell ? '<b class="bad">Bell rung</b> · ' : ''}Villagers <b>${v.archers}/${v.capacity}</b></span><div class="vbar"><i style="width:${v.occupancy * 100}%"></i>${ticks}</div></div>`
-        + `<div class="ismall vline"><span>Arrows <b>${v.arrows}/${v.max}</b></span><span>${next}</span></div><div class="ismall dim">${d(v.damage)} dmg each · up to ${d(v.maxDamage)} per attack</div></div>`;
+        + `<div class="ismall vline"><span>Arrows <b>${v.arrows}/${v.max}</b></span><span>${next}</span></div></div>`;
     }
     if (v.max <= v.base) {
       return `<div class="ismall" data-tip="<b>Defensive fire</b><br>Fires ${v.base} arrow${v.base === 1 ? '' : 's'} per attack at range ${range}, however many archers shelter inside. Fortresses and castles fire more when archers are garrisoned in them.">Arrows <b>${v.arrows}/${v.max}</b> · ${d(v.damage)} damage each · range ${range}</div>`;
@@ -400,7 +412,7 @@ export class Hud {
       + `<br>Extra arrows at ${v.steps.join(', ')} archers (${v.steps.map((_n, i) => Math.round(pctAt(i)) + '%').join(', ')} of the garrison)`
       + `<br><span class='dim'>Counted: ${esc(names)}. Each counts once whatever its rank; other soldiers and villagers do not count. Kills go to the building, not to the archers, and they keep healing inside.${b.autoRelease ? ' Auto-release is on here: healed archers will leave.' : ''}</span>`;
     return `<div class="volley" data-tip="${tip}"><div class="ismall vrow"><span>Archers <b>${v.archers}/${v.capacity}</b> · ${Math.floor(v.occupancy * 100)}%</span><div class="vbar"><i style="width:${v.occupancy * 100}%"></i>${ticks}</div></div>`
-      + `<div class="ismall vline"><span>Arrows <b>${v.arrows}/${v.max}</b></span><span>${next}</span></div><div class="ismall dim">${d(v.damage)} dmg each · up to ${d(v.maxDamage)} per attack</div></div>`;
+      + `<div class="ismall vline"><span>Arrows <b>${v.arrows}/${v.max}</b></span><span>${next}</span></div></div>`;
   }
 
   private renderInfo(g: Game) {
@@ -423,7 +435,8 @@ export class Hud {
         } else {
           const groups = new Map<string, number>();
           for (const u of units) { const k = u.type + '|' + u.rank; groups.set(k, (groups.get(k) ?? 0) + 1); }
-          for (const [k, n] of [...groups].sort((x, y) => y[1] - x[1])) { const [type, rank] = k.split('|'); html += `<div class="cell big" data-act="type" data-type="${type}" data-rank="${rank}" style="border-color:${RANK_COLORS[Number(rank)]}" data-tip="<b>${UNITS[type].name}</b> · ${RANK_NAMES[Number(rank)]}<br>Click to select only these"><img src="${unitIcon(type, g.human.color, Number(rank))}"><b>${n}</b></div>`; }
+          const cls = groups.size > 8 ? 'cell big mid' : 'cell big';
+          for (const [k, n] of [...groups].sort((x, y) => y[1] - x[1])) { const [type, rank] = k.split('|'); html += `<div class="${cls}" data-act="type" data-type="${type}" data-rank="${rank}" style="border-color:${RANK_COLORS[Number(rank)]}" data-tip="<b>${UNITS[type].name}</b> · ${RANK_NAMES[Number(rank)]}<br>Click to select only these"><img src="${unitIcon(type, g.human.color, Number(rank))}"><b>${n}</b></div>`; }
         }
         html += '</div></div>';
       }

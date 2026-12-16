@@ -66,6 +66,15 @@ body.nomini #miniwrap { display: none; }
 .portrait { width: calc(54px * var(--s)); height: calc(54px * var(--s)); flex: none; background: #241a10; border: 2px solid #6b5a3a; border-radius: 5px; display: flex; align-items: center; justify-content: center; overflow: hidden; }
 .portrait img { width: 100%; height: 100%; object-fit: contain; }
 .idata { flex: 1; min-width: 0; overflow-y: auto; overflow-x: hidden; }
+/* the info panel scrolls when its contents are taller than the HUD: keep the scroll bar visible (overlay scroll bars hide it) */
+.iname .hpnum { float: right; font-size: calc(11px * var(--s)); font-weight: normal; color: #d8c8a0; margin-top: calc(3px * var(--s)); font-variant-numeric: tabular-nums; }
+.idata.wide .ismall { margin-top: 1px; }
+.hpthin .hpbar { height: 4px; margin: 0 0 1px; }
+#info .idata, #info .multi { padding-right: 2px; }
+@supports not selector(::-webkit-scrollbar) { #info .idata, #info .multi { scrollbar-width: thin; scrollbar-color: #b08a4a #1a120a; } }
+#info .idata::-webkit-scrollbar, #info .multi::-webkit-scrollbar { width: 7px; }
+#info .idata::-webkit-scrollbar-track, #info .multi::-webkit-scrollbar-track { background: #1a120a; border-radius: 4px; }
+#info .idata::-webkit-scrollbar-thumb, #info .multi::-webkit-scrollbar-thumb { background: #b08a4a; border-radius: 4px; }
 .iname { font-size: calc(14.5px * var(--s)); font-weight: bold; color: #fff3d0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .iname a { cursor: pointer; color: var(--gold); font-weight: normal; }
 .isub { color: #d8c8a0; margin-bottom: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .ismall { font-size: calc(11px * var(--s)); margin-top: 2px; line-height: 1.25; }
 .m-auto { color: #8fe08a; } .m-man { color: #9fd0ff; } .m-ovr { color: #ffcf7a; }
@@ -78,16 +87,16 @@ body.nomini #miniwrap { display: none; }
 .cell { width: calc(30px * var(--s)); height: calc(35px * var(--s)); background: #241a10; border: 2px solid #6b5a3a; border-radius: 4px; cursor: pointer; display: flex; flex-direction: column; }
 .cell img { width: 100%; height: calc(27px * var(--s)); object-fit: contain; } .cell .hpbar { height: 3px; border: 0; }
 .cell.big { width: calc(56px * var(--s)); height: calc(38px * var(--s)); flex-direction: row; align-items: center; } .cell.big img { width: calc(32px * var(--s)); height: calc(32px * var(--s)); } .cell.big b { font-size: calc(14px * var(--s)); }
+.cell.big.mid { width: calc(48px * var(--s)); height: calc(29px * var(--s)); } .cell.big.mid img { width: calc(25px * var(--s)); height: calc(25px * var(--s)); } .cell.big.mid b { font-size: calc(12px * var(--s)); }
 .bgrid { display: flex; flex-wrap: wrap; gap: 3px; margin: 3px 0; } .bcell { width: 34px; cursor: pointer; text-align: center; font-size: 10px; line-height: 1.1; } .bcell .hpbar { height: 5px; }
-.queue { display: flex; gap: 2px; flex-wrap: wrap; margin-top: 3px; max-height: calc(52px * var(--s)); overflow: hidden; }
+.queue { display: flex; gap: 2px; flex-wrap: nowrap; margin-top: 3px; overflow: hidden; }
+.qi { flex: none; } .qi.more { border-style: dashed; }
 .qi { width: calc(24px * var(--s)); height: calc(24px * var(--s)); background: #241a10; border: 1px solid var(--line); border-radius: 3px; cursor: pointer; display: flex; align-items: center; justify-content: center; } .qi.cur { border-color: #6ab8ff; } .qi img { width: 100%; height: 100%; object-fit: contain; } .qt { font-size: 9px; color: var(--gold); font-weight: bold; }
 .volley { cursor: help; } .vline { display: flex; flex-wrap: wrap; column-gap: 6px; } .vline span, .vrow span { white-space: nowrap; } .vrow { display: flex; align-items: center; gap: 7px; } .vrow .vbar { flex: 1; margin: 0 3px 0 0; } .vbar { position: relative; height: 6px; margin: 3px 1px 1px 0; background: #120c06; border: 1px solid #000; border-radius: 2px; }
 .vbar i { display: block; height: 100%; background: #b98a3a; border-radius: 1px; } .vbar u { position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -2px; background: #7a6a4a; text-decoration: none; } .vbar u.on { background: #ffe08a; }
-.garr { max-height: calc(62px * var(--s)); overflow-y: auto; margin-top: 2px; }
-.grow { display: flex; align-items: center; gap: 4px; padding: 1px 0; font-size: calc(10.5px * var(--s)); }
-.grow img { width: 20px; height: 20px; border: 2px solid #666; border-radius: 3px; background: #241a10; } .gname { flex: 1; min-width: 0; } .gname span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .gname .hpbar { height: 4px; }
-.geta { width: 40px; text-align: right; color: #d8c8a0; }
-.grow button { background: #2a1d10; color: var(--parch); border: 1px solid var(--line); border-radius: 3px; cursor: pointer; padding: 0 5px; }
+.gstrip { display: flex; flex-wrap: wrap; gap: 2px; margin-top: 2px; }
+.gi { width: calc(19px * var(--s)); height: calc(21px * var(--s)); background: #241a10; border: 2px solid #666; border-radius: 3px; cursor: pointer; display: flex; flex-direction: column; overflow: hidden; }
+.gi:hover { filter: brightness(1.3); border-color: #fff !important; } .gi img { width: 100%; height: calc(15px * var(--s)); object-fit: contain; } .gi .hpbar { height: 3px; border: 0; border-radius: 0; }
 #cmd .tabs { display: flex; gap: 2px; flex: none; margin: 0; }
 #cmd .tabs button { background: #2a1d10; color: #d8c8a0; border: 1px solid var(--line); border-bottom: 0; border-radius: 4px 4px 0 0; padding: 1px calc(9px * var(--s)); cursor: pointer; font-size: calc(11px * var(--s)); }
 #cmd .tabs button.on { background: var(--gold); color: #20170e; font-weight: bold; } #cmd .tabs kbd { font-size: 9px; padding: 0 3px; }
