@@ -270,7 +270,7 @@ export class Hud {
     const el = $('autoind');
     el.innerHTML = AUTO_SYS.map((s) => {
       const on = isOn(A, s);
-      const hot = s === 'campaign' && on && /Attack|March|Counter/.test(A.status[s].text);
+      const hot = s === 'campaign' && on && /Attack|March|Counter|Search/.test(A.status[s].text);
       const cls = !on ? 'off' : A.paused || (s === 'campaign' && A.campaign.paused) ? 'hold' : hot ? 'hot' : 'on';
       return `<span class="al ${cls}" data-tip="<b>${SYS_NAMES[s]}</b>: ${esc(on ? A.status[s].text : 'off')}${on && A.status[s].objective ? '<br>' + esc(A.status[s].objective) : ''}<br><span class='dim'>Click to open Kingdom management.</span>">${L[s]}</span>`;
     }).join('');

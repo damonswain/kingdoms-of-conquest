@@ -81,6 +81,19 @@ export interface ArmyAuto {
   joinArmy: boolean;
 }
 
+/** A campaign hunting for an enemy whose last buildings and people are out of sight. */
+export interface CampaignSearch {
+  /** Map cell (SEARCH_CELL tiles square) each search group is heading for, -1 = none. */
+  cells: number[];
+  /** Game time each group was given its cell. */
+  at: number[];
+  /** Game time the army last walked through each cell (0 = never). */
+  swept: number[];
+  /** Where the target's buildings or people were last seen, newest first. */
+  seen: { x: number; y: number }[];
+}
+export const emptySearch = (): CampaignSearch => ({ cells: [], at: [], swept: [], seen: [] });
+
 export interface CampaignAuto {
   on: boolean;
   paused: boolean;
@@ -102,6 +115,7 @@ export interface CampaignAuto {
   objY: number;
   until: number;
   note: string;
+  search: CampaignSearch;
 }
 
 export interface DefenseAuto {
@@ -202,7 +216,7 @@ export function defaultAuto(): AutoState {
     },
     campaign: {
       on: false, paused: false, target: -1, strategy: 'balanced', aggression: 1, minSize: 15, reinforce: true, retreatBelow: 0.4, protectVets: true, vetThresholds: PROTECT_DEFAULTS.slice(),
-      phase: 'idle', startSize: 0, objId: 0, objX: 0, objY: 0, until: 0, note: '',
+      phase: 'idle', startSize: 0, objId: 0, objX: 0, objY: 0, until: 0, note: '', search: emptySearch(),
     },
     defense: {
       on: false, useIdle: true, shelter: true, repair: true, garrisonInjured: true, radius: 16, areas: [], build: { watchtower: false, walls: false, fortress: false, castle: false },
@@ -259,7 +273,7 @@ export function normalizeAuto(a: Partial<AutoState> | undefined): AutoState {
 /** The part of the automation state a preset file carries (settings, not live progress). */
 export function exportPreset(a: AutoState): string {
   const c = JSON.parse(JSON.stringify(a)) as AutoState;
-  return JSON.stringify({ kind: 'koc-automation', version: 1, resumeAfterManual: c.resumeAfterManual, priorities: c.priorities, eco: c.eco, army: c.army, campaign: { ...c.campaign, on: false, phase: 'idle', target: -1 }, defense: { ...c.defense, areas: [], wallIdx: 0, wallDone: false, sheltering: false }, research: c.research, age: c.age });
+  return JSON.stringify({ kind: 'koc-automation', version: 1, resumeAfterManual: c.resumeAfterManual, priorities: c.priorities, eco: c.eco, army: c.army, campaign: { ...c.campaign, on: false, phase: 'idle', target: -1, search: emptySearch() }, defense: { ...c.defense, areas: [], wallIdx: 0, wallDone: false, sheltering: false }, research: c.research, age: c.age });
 }
 
 /** Apply a preset. Returns an error message or ''. Live campaigns and protected areas are kept. */
@@ -271,7 +285,7 @@ export function importPreset(a: AutoState, json: string): string {
   const n = normalizeAuto(o as Partial<AutoState>);
   a.resumeAfterManual = n.resumeAfterManual; a.priorities = n.priorities;
   a.eco = n.eco; a.army = n.army; a.research = n.research; a.age = n.age;
-  a.campaign = { ...n.campaign, target: live.target, on: live.on, phase: live.phase };
+  a.campaign = { ...n.campaign, target: live.target, on: live.on, phase: live.phase, search: a.campaign.search ?? emptySearch() };
   a.defense = { ...n.defense, areas: live.areas, wallIdx: live.wallIdx, wallDone: live.wallDone };
   return '';
 }
