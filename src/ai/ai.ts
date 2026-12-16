@@ -517,7 +517,8 @@ function construction(g: Game, c: Ctx) {
   }
   if (p.age >= 2) {
     // expansion: a new Town Center beside distant gold
-    const wantTC = have('townCenter') < 1 + pers.extraTCs + d.extraTCs && vils.length >= 24 && vils.length < Math.round(d.vilTarget[2] * pers.vilMult) - 6;
+    // (an expansionist settles new land even with its workforce complete: that is its way of growing)
+    const wantTC = have('townCenter') < 1 + pers.extraTCs + d.extraTCs && vils.length >= 24 && (pers.extraTCs >= 2 || vils.length < Math.round(d.vilTarget[2] * pers.vilMult) - 6);
     // save up for it: soldiers wait, the next settlement trains villagers for good
     if (wantTC && !can(g, c, BUILDINGS.townCenter.cost)) { c.reserve.wood += BUILDINGS.townCenter.cost.wood ?? 0; c.reserve.stone += BUILDINGS.townCenter.cost.stone ?? 0; }
     if (wantTC && can(g, c, BUILDINGS.townCenter.cost)) {
@@ -600,6 +601,9 @@ function military(g: Game, c: Ctx, underAttack: boolean) {
   const vilTarget = d.vilTarget[p.age] * pers.vilMult;
   if (!underAttack && vils.length < vilTarget * 0.55) return;
   let size = c.army.length + c.garrisoned.length;
+  // a rushing personality fields its first soldiers in the Dark Age, before saving for the next age
+  const rush = p.age === 0 ? Math.round(pers.rush * d.attackSizeMult) : 0;
+  if (rush > 0 && s.aiAggression > 0) target = Math.max(target, rush);
   // look at what the enemy fields so we can counter it
   const mix: Record<string, number> = {};
   if (d.counters && c.st.targetPlayer >= 0) {
@@ -617,7 +621,7 @@ function military(g: Game, c: Ctx, underAttack: boolean) {
     if (b.queue.length >= 2 || size >= target) continue;
     if (g.rand() > (weights[b.type] ?? 1) * 0.7) continue;
     const t = pickUnit(g, c, b, mix);
-    if (!t || !can(g, c, UNITS[t].cost)) continue;
+    if (!t || !(size < rush ? g.canAfford(p, UNITS[t].cost) : can(g, c, UNITS[t].cost))) continue;
     if (train(g, b, t) === '') size++;
   }
 }
@@ -677,7 +681,8 @@ function tactics(g: Game, c: Ctx): boolean {
     const resSet = new Set(reserves);
     const front = st.march === undefined ? field : field.filter((u) => !resSet.has(u));
     const main = mainBody(front);
-    const losing = d.counters && main.units.length >= 4 && localOdds(g, p.id, main.x, main.y, main.units) < 0.6;
+    // judging the odds on the spot: Hard and above always, and any raider (it attacks early and small)
+    const losing = (d.counters || pers.raid) && d.retreats && main.units.length >= 4 && localOdds(g, p.id, main.x, main.y, main.units) < 0.6;
     if (field.length < Math.max(3, st.attackStartSize * d.regroup) || losing || (!front.length && st.march !== undefined)) {
       st.mode = 'retreat'; st.march = null; st.attackAt = s.time + pers.attackCooldown / Math.max(0.3, aggr);
       log(st, g, losing ? 'outmatched — falling back' : 'attack broken off — regrouping');
@@ -697,6 +702,8 @@ function tactics(g: Game, c: Ctx): boolean {
       if (dd < bd) { bd = dd; best = { x: b.x + b.w / 2, y: b.y + b.h / 2 }; }
     }
     if (!best) for (const u of s.units) if (u.owner === tp.id && !u.dead && !u.inside) { const dd = Math.hypot(u.x - main.x, u.y - main.y); if (dd < bd) { bd = dd; best = { x: u.x, y: u.y }; } }
+    // a small raiding party goes for the workers out of reach of the towers, not for the Town Center
+    if (pers.raid && front.length < RAID_MAX) best = raidTarget(g, tp.id, main.x, main.y) ?? best;
     if (best) {
       // march first to a staging point outside the enemy town and wait for the slow ones
       if (st.march === undefined || (st.march === null && Math.hypot(best.x - main.x, best.y - main.y) > 30 && !main.units.some((u) => u.target))) {
@@ -724,6 +731,26 @@ function tactics(g: Game, c: Ctx): boolean {
     if (s.time > st.attackAt - pers.attackCooldown / Math.max(0.3, aggr) + 40) st.mode = 'build';
   }
   return threatened;
+}
+
+/** Raiders (see PersonalityCfg.raid) stop raiding and attack buildings once the army in the field is this big. */
+export const RAID_MAX = 15;
+/**
+ * Where a raiding party finds the most enemy villagers at work out of reach of their armed
+ * buildings (by range plus three tiles): the busiest such villager, a little nearer ones first.
+ */
+export function raidTarget(g: Game, tp: number, x: number, y: number): { x: number; y: number } | null {
+  const forts = g.s.buildings.filter((b) => b.owner === tp && b.progress >= 1 && BUILDINGS[b.type].attack);
+  let best: { x: number; y: number } | null = null, bs = -1e9;
+  for (const v of g.s.units) {
+    if (v.owner !== tp || v.dead || v.inside || v.type !== 'villager') continue;
+    if (forts.some((b) => distRect(v.x, v.y, b) < BUILDINGS[b.type].attack!.range + 3)) continue;
+    let n = 0;
+    g.forNear(v.x, v.y, 6, (w) => { if (w.owner === tp && w.type === 'villager' && !w.inside) n++; });
+    const sc = n * 10 - Math.hypot(v.x - x, v.y - y) * 0.2;
+    if (sc > bs) { bs = sc; best = { x: v.x, y: v.y }; }
+  }
+  return best;
 }
 
 /** The largest cluster of an army: soldiers within 16 tiles of its densest member's neighbourhood. */
