@@ -20,10 +20,62 @@ const cache = new Map<string, HTMLCanvasElement>();
 // =====================================================================================
 // Units
 // =====================================================================================
-export const UCELL = 46; // logical size of one atlas cell
-export const UFEET = { x: 23, y: 39 }; // where the unit stands inside a cell
-/** Frames: 0 idle · 1-4 walk · 5 wind-up · 6 strike · 7 recover · 8 fallen · 9 idle, breathing in. */
-export const UFRAMES = 10;
+//
+// A unit's frames are cached as strips: one canvas per (type, colour, rank, strip, tool),
+// one row, facing right. Left-facing units are the same picture mirrored at draw time (the
+// atlas used to hold an identical mirrored row). Strips are built only when first needed, so
+// a soldier who never fights never pays for his attack frames and only villagers have work
+// strips.
+
+/** Cell size and where the unit stands inside it (logical pixels). Riders, poles and siege get room for lances, plumes and throwing arms. */
+export interface UnitGeom { w: number; h: number; fx: number; fy: number }
+// sized to the tightest box around every frame of every rank (tools/atlas-check.js reports it), plus a pixel
+const G_FOOT: UnitGeom = { w: 56, h: 53, fx: 27, fy: 44 };
+const G_POLE: UnitGeom = { w: 60, h: 56, fx: 28, fy: 45 };
+const G_RIDER: UnitGeom = { w: 63, h: 61, fx: 33, fy: 48 };
+const G_SIEGE: UnitGeom = { w: 48, h: 44, fx: 19, fy: 35 };
+const G_BEAST: UnitGeom = { w: 34, h: 33, fx: 15, fy: 26 };
+export function unitGeom(type: string): UnitGeom {
+  const cls = UNITS[type]?.cls;
+  if (cls === 'animal') return G_BEAST;
+  if (cls === 'siege') return G_SIEGE;
+  const L = LOOKS[type];
+  if (L?.mount) return G_RIDER;
+  if (L && (L.weapon === 'pike' || L.weapon === 'spear' || L.weapon === 'greataxe')) return G_POLE;
+  return G_FOOT;
+}
+
+/**
+ * Strips and their frames.
+ *  base    0 idle · 1 idle, breathing in · 2-9 walk (eight frames, one full stride)
+ *  attack  0 guard · 1 wind-up · 2 strike · 3 follow-through · 4 recover
+ *  death   0 hit · 1 knees go · 2 falling · 3 hits the ground · 4 lying
+ *  w:*     villager work cycles, each with its own length and rhythm (WORK)
+ */
+export const STRIP_FRAMES: Record<string, number> = { base: 10, attack: 5, death: 5, 'w:chop': 6, 'w:mine': 6, 'w:hoe': 6, 'w:build': 4, 'w:pick': 6 };
+export const STRIPS = Object.keys(STRIP_FRAMES);
+export const WALK0 = 2, WALKN = 8;
+/** Work cycles: the tool in hand and how long each frame is held (seconds). */
+export const WORK: Record<string, { tool: string; dur: number[] }> = {
+  'w:chop': { tool: 'hatchet', dur: [0.2, 0.06, 0.17, 0.1, 0.1, 0.12] }, // sideways swing, a hard bite, wrench free
+  'w:mine': { tool: 'pick', dur: [0.15, 0.24, 0.07, 0.28, 0.13, 0.15] }, // slow lift, heavy drop, lever the rock
+  'w:hoe': { tool: 'hoe', dur: [0.2, 0.08, 0.2, 0.2, 0.14, 0.2] }, // bent over: chop, drag, drag, step
+  'w:build': { tool: 'hammer', dur: [0.15, 0.08, 0.12, 0.1] }, // quick taps
+  'w:pick': { tool: 'basket', dur: [0.22, 0.14, 0.2, 0.22, 0.14, 0.2] }, // stoop, pluck, into the basket
+};
+const WORK_LEN: Record<string, number> = Object.fromEntries(Object.entries(WORK).map(([k, w]) => [k, w.dur.reduce((a, b) => a + b, 0)]));
+/** The frame of a work cycle at time t (seconds). */
+export function workFrame(strip: string, t: number): number {
+  const w = WORK[strip];
+  let p = ((t % WORK_LEN[strip]) + WORK_LEN[strip]) % WORK_LEN[strip];
+  for (let i = 0; i < w.dur.length; i++) { if (p < w.dur[i]) return i; p -= w.dur[i]; }
+  return 0;
+}
+/** Seconds of cooldown left at which a soldier starts his wind-up (a bow is drawn earlier than a sword is raised). */
+export function windupTime(type: string): number {
+  const w = LOOKS[type]?.weapon;
+  return w === 'bow' || w === 'longbow' ? 0.55 : w === 'crossbow' ? 0.42 : UNITS[type]?.cls === 'siege' ? 0.6 : 0.3;
+}
 
 interface Look {
   mount?: 'light' | 'war' | 'royal' | 'scout'; robe?: boolean; big?: boolean;
@@ -53,351 +105,596 @@ const LOOKS: Record<string, Look> = {
 };
 const ARMOR_COL = { cloth: '', leather: '#7d5c3a', mail: '#8f959c', plate: '#b9bfc7' };
 const SKIN = '#e2b48c', WOOD = '#6b4a2b', BOOT = '#3a2e24';
+const TAU = Math.PI * 2;
 
-interface Pose { leg: number; act: number; bob: number; breath: number }
-function poseOf(frame: number): Pose {
-  if (frame >= 1 && frame <= 4) { const s = [1, 0.35, -1, -0.35][frame - 1]; return { leg: s, act: 0, bob: frame % 2 ? 0 : -0.7, breath: 0 }; }
-  if (frame >= 5 && frame <= 7) return { leg: 0.25, act: frame - 4, bob: frame === 6 ? 0.6 : 0, breath: 0 };
-  return { leg: 0, act: 0, bob: 0, breath: frame === 9 ? 0.7 : 0 };
+// ---- body proportions: a small head, long legs and broad shoulders (about 4.5 heads tall)
+const THIGH = 5.8, SHIN = 5.6, ANKLE = 0.9, TORSO = 9.2, UARM = 4.5, FARM = 4.4, HEAD_R = 3.15;
+const SHX = 3.5; // shoulder joints sit this far either side of the spine
+
+/** Everything that moves. Hands are in the torso's frame, measured from the middle of the shoulder line. */
+interface ManPose {
+  la: number; lk: number; ra: number; rk: number; // far / near leg: thigh angle from vertical (+ forward) and knee bend (+ shin back)
+  bend: number; // torso tilt about the hips (+ forward)
+  hx: number; hy: number; wa: number; wl: number; // weapon hand, weapon angle in the world (0 forward, -PI/2 up) and length scale (foreshortening)
+  ox: number; oy: number; two: number; offFront: boolean; // off hand; two > 0 grips the weapon that far behind the main hand
+  draw: number; // bow: 0 slack · 1 nocked · 2 full draw · 3 loosed
+  slide: number; // spear: share of the shaft behind the hand
+  drop: number; breath: number; sway: number; // crouch, chest rise, cape swing
+  rot: number; dx: number; dy: number; // whole-body roll about the heels, then a shift (falls)
+  glow: boolean; noWeapon: boolean; seat: boolean;
+}
+const pose0 = (): ManPose => ({ la: -0.07, lk: 0.08, ra: 0.07, rk: 0.08, bend: 0, hx: 3.6, hy: 8.6, wa: -1.2, wl: 1, ox: -3.8, oy: 8.4, two: 0, offFront: false, draw: 0, slide: 0.42, drop: 0, breath: 0, sway: 0, rot: 0, dx: 0, dy: 0, glow: false, noWeapon: false, seat: false });
+
+function weaponOf(L: Look, tool: string) { return tool || L.weapon; }
+
+/** How each weapon is carried at rest. */
+function carry(P: ManPose, wk: string, L: Look) {
+  switch (wk) {
+    case 'sword': case 'long': case 'axe': P.hx = 4.4; P.hy = 7.8; P.wa = -1.2; break;
+    case 'greataxe': P.hx = 3.6; P.hy = 4.2; P.wa = -2.05; P.two = 4.2; break; // over the shoulder
+    case 'spear': case 'huntspear': P.hx = 4.6; P.hy = 6.2; P.wa = -1.5; break;
+    case 'pike': P.hx = 4.2; P.hy = 5.6; P.wa = -1.52; P.slide = 0.3; break;
+    case 'lance': P.hx = 4.4; P.hy = 6; P.wa = -0.95; P.slide = 0.32; break;
+    case 'bow': case 'longbow': P.hx = 5; P.hy = 7.4; P.wa = 0; break;
+    case 'crossbow': P.hx = 4.4; P.hy = 7; P.wa = -0.55; P.two = 3.4; break;
+    case 'staff': P.hx = 5.2; P.hy = 6.2; P.wa = -1.57; break;
+    case 'hatchet': case 'pick': case 'hammer': case 'hoe': P.hx = 3.8; P.hy = 4.6; P.wa = -2.2; break; // tool on the shoulder
+    case 'basket': P.ox = -3.4; P.oy = 9; break;
+    default: P.hx = 3.6; P.hy = 8.6;
+  }
+  if (L.shield) { P.ox = -3.9; P.oy = 6.8; }
 }
 
-/** Weapons and tools, held in the hand at (hx, hy). act: 0 carry · 1 wind-up · 2 strike · 3 recover. */
-function weapon(x: Ctx, kind: string, hx: number, hy: number, act: number, metal: string) {
-  const bar = (ang: number, len: number, col: string, w: number, back = 0) => { const c = Math.cos(ang), s = Math.sin(ang); line(x, hx - c * back, hy - s * back, hx + c * len, hy + s * len, col, w); return [hx + c * len, hy + s * len]; };
+/** One frame of the eight-frame stride: thighs swing, the knee folds in the swing phase and the hips ride highest as the legs pass. */
+function walk(P: ManPose, f: number, wk: string) {
+  const t = (f / WALKN) * TAU, s = Math.sin(t), c = Math.cos(t);
+  P.ra = 0.46 * s + 0.04; P.rk = 0.1 + 1.0 * Math.max(0, c) ** 1.4;
+  P.la = -0.46 * s + 0.04; P.lk = 0.1 + 1.0 * Math.max(0, -c) ** 1.4;
+  P.bend = 0.07;
+  P.sway = 1.2 + 0.8 * Math.abs(s);
+  const free = !['bow', 'longbow'].includes(wk) && P.two === 0;
+  if (free) { P.ox += 2.3 * s; P.oy -= 0.6 * Math.abs(s); }
+  P.hx -= (wk === 'none' ? 2.3 : 0.9) * s;
+  if (wk !== 'none') P.wa += 0.06 * s;
+}
+
+/** Attack frames per weapon family: guard, wind-up, strike, follow-through, recover. */
+function attack(P: ManPose, f: number, wk: string, L: Look) {
+  const lunge = f === 2 || f === 3;
+  if (!P.seat) { P.ra = lunge ? 0.44 : 0.26; P.rk = lunge ? 0.28 : 0.12; P.la = lunge ? -0.36 : -0.24; P.lk = 0.06; }
+  const set = (hx: number, hy: number, wa: number, bend: number) => { P.hx = hx; P.hy = hy; P.wa = wa; P.bend = bend; };
+  switch (wk) {
+    case 'sword': case 'long': case 'axe': case 'none': case 'hatchet': case 'pick': case 'hammer': case 'hoe': case 'basket':
+      [[5.6, 4.4, -0.85, 0.05], [1.2, -3.6, -2.65, -0.16], [8.6, 4, -0.05, 0.26], [7, 9, 0.8, 0.3], [5.6, 6.8, -0.45, 0.12]].forEach((v, i) => { if (i === f) set(v[0], v[1], v[2], v[3]); });
+      if (L.shield) { P.ox = f === 1 ? -2.4 : -3.2 + (lunge ? 1.4 : 0.6); P.oy = 5.6; }
+      else if (wk === 'none') { P.ox = -1.5; P.oy = 5; }
+      break;
+    case 'greataxe':
+      [[4.6, 3, -1.6, 0.04], [-1.2, -4.6, -2.85, -0.2], [8.2, 3, -0.1, 0.3], [6.4, 10, 0.95, 0.38], [5, 6, -0.6, 0.14]].forEach((v, i) => { if (i === f) set(v[0], v[1], v[2], v[3]); });
+      P.two = 4.2; break;
+    case 'spear': case 'pike': case 'huntspear': {
+      const pk = wk === 'pike';
+      [[3.4, 4.6, -0.12, 0.06, 0.5], [-0.6, 4.2, -0.17, -0.12, 0.62], [8.8, 4.4, -0.04, 0.3, 0.3], [8.2, 5, 0.02, 0.28, 0.28], [4.6, 4.8, -0.1, 0.1, 0.45]].forEach((v, i) => { if (i === f) { set(v[0], v[1], v[2], v[3]); P.slide = v[4]; } });
+      if (pk) P.two = 5.2; else if (L.shield) { P.ox = -3 + (lunge ? 1.2 : 0); P.oy = 5.8; }
+      break;
+    }
+    case 'lance':
+      [[4.2, 5, -0.12, 0.04, 0.4], [2, 4, -0.26, -0.12, 0.46], [8.2, 5, -0.03, 0.26, 0.3], [7.2, 5.6, 0.08, 0.22, 0.3], [5, 5, -0.22, 0.08, 0.38]].forEach((v, i) => { if (i === f) { set(v[0], v[1], v[2], v[3]); P.slide = v[4]; } });
+      P.ox = -2.8; P.oy = 5.6; break;
+    case 'bow': case 'longbow': {
+      // the bow hand points at the target; the string hand comes back to the cheek, then flies off at the loose
+      P.hx = 8.2; P.hy = 3.2; P.wa = 0; P.offFront = true; P.bend = f === 1 ? -0.06 : 0;
+      if (!P.seat) { P.ra = 0.22; P.rk = 0.1; P.la = -0.24; P.lk = 0.05; }
+      if (f === 0) { P.draw = 1; P.ox = 3.6; P.oy = 3.2; }
+      else if (f === 1) { P.draw = 2; P.ox = -0.6; P.oy = 2.6; }
+      else if (f === 2) { P.draw = 3; P.ox = -2.6; P.oy = 1.2; }
+      else if (f === 3) { P.draw = 3; P.ox = -2.4; P.oy = 2.6; P.hx = 8; P.hy = 3.8; }
+      else { P.draw = 0; P.hx = 6; P.hy = 6.2; P.ox = -2.6; P.oy = 6.6; P.offFront = false; }
+      break;
+    }
+    case 'crossbow':
+      [[5.2, 3, -0.04, 0.04], [5.4, 3, -0.03, 0.08], [3.8, 2.2, -0.28, -0.08], [4.4, 2.6, -0.14, -0.02], [4.6, 7.2, 0.62, 0.16]].forEach((v, i) => { if (i === f) set(v[0], v[1], v[2], v[3]); });
+      P.two = 3.6; P.draw = f <= 1 ? 1 : 0;
+      if (!P.seat) { P.ra = 0.24; P.rk = 0.12; P.la = -0.22; P.lk = 0.06; }
+      break;
+    case 'staff':
+      [[6, 3.4, -1.45, 0.04], [6.2, -0.6, -1.5, -0.06], [6.4, -3.2, -1.55, -0.1], [6.2, -2.6, -1.55, -0.08], [5.6, 4, -1.5, 0.02]].forEach((v, i) => { if (i === f) set(v[0], v[1], v[2], v[3]); });
+      P.glow = f === 2 || f === 3; P.ox = 3; P.oy = 4.4;
+      if (!P.seat) { P.ra = 0.12; P.la = -0.1; }
+      break;
+  }
+}
+
+/** Villager work frames (WORK). */
+function work(P: ManPose, strip: string, f: number) {
+  const S6 = (rows: number[][]) => { const v = rows[f]; P.hx = v[0]; P.hy = v[1]; P.wa = v[2]; P.bend = v[3]; if (v.length > 4) P.wl = v[4]; };
+  P.ra = 0.24; P.rk = 0.12; P.la = -0.24; P.lk = 0.08;
+  switch (strip) {
+    case 'w:chop': // a level swing from behind the shoulder into the trunk in front
+      S6([[-4.4, 4.2, 3.1, -0.1, 1], [1.4, 4.6, -1.0, 0.04, 0.55], [7.6, 4.8, 0, 0.2, 1], [7, 5.2, 0.06, 0.17, 1], [1.6, 4.6, -2.3, 0.04, 0.6], [-3.4, 3.6, 2.85, -0.06, 0.9]]);
+      P.two = 2.6; break;
+    case 'w:mine': // the pick goes up over the head and comes down into the rock at his feet
+      S6([[1.4, -2, -2.05, -0.08], [-1.2, -6, -2.75, -0.2], [6.2, 8.2, 0.95, 0.45], [5.2, 9, 1.12, 0.46], [4.4, 5, 0.3, 0.24], [3.2, 0, -1.25, 0.02]]);
+      P.two = 3.4;
+      if (f === 1) { P.ra = 0.1; P.la = -0.12; P.rk = 0.04; P.lk = 0.04; }
+      if (f === 2 || f === 3) { P.drop = 1.6; P.rk = 0.5; P.lk = 0.45; P.ra = 0.42; }
+      break;
+    case 'w:hoe': // bent over, short strokes: chop the soil, drag it back, step on
+      S6([[5.4, 4.2, -0.9, 0.26], [7.2, 8.2, 1.1, 0.46], [4.6, 9.2, 1.3, 0.5], [2.4, 9.2, 1.45, 0.46], [4.2, 6.2, 0.25, 0.36], [5.2, 5, -0.5, 0.28]]);
+      P.two = 3.2; P.drop = 0.8; P.rk = 0.3; P.lk = 0.25;
+      if (f === 5) { P.ra = 0.36; P.la = -0.1; }
+      break;
+    case 'w:build': // crouched, quick hammer taps while the other hand holds the work
+      S6([[4.4, 1, -2.0, 0.22], [7.2, 6.2, -0.1, 0.28], [5.2, 2.6, -1.55, 0.24], [7.2, 6.2, -0.1, 0.28]]);
+      P.ox = 7.6; P.oy = 7.4; P.offFront = true; P.drop = 2.6; P.ra = 0.62; P.rk = 1.35; P.la = -0.05; P.lk = 1.2;
+      break;
+    case 'w:pick': // stooping to the bush; each handful goes into the basket at the hip
+      S6([[8.2, 8.2, 0, 0.55], [7.2, 6.8, 0, 0.55], [1.2, 9.2, 0, 0.44], [7.8, 10, 0, 0.62], [6.8, 9, 0, 0.6], [1.2, 9.6, 0, 0.47]]);
+      P.ox = -2.4; P.oy = 9.6; P.drop = 0.8; P.rk = 0.35; P.lk = 0.3;
+      break;
+  }
+}
+
+/** Falling backwards: knocked back, the knees go, he topples and lies still. */
+function death(P: ManPose, f: number) {
+  P.noWeapon = f >= 3;
+  if (f === 0) { P.bend = -0.28; P.hx = 6.4; P.hy = -1.4; P.wa = -2.1; P.ox = -6.4; P.oy = 2; P.ra = 0.18; P.la = -0.14; }
+  else if (f === 1) { P.bend = -0.12; P.drop = 0.4; P.ra = 0.62; P.rk = 1.3; P.la = 0.42; P.lk = 1.1; P.rot = -0.3; P.dx = 1.5; P.hx = 6; P.hy = 1; P.wa = -1.6; P.ox = -5.6; P.oy = 3.6; }
+  else if (f === 2) { P.bend = -0.06; P.drop = 2; P.ra = 0.4; P.rk = 0.7; P.la = 0.3; P.lk = 0.5; P.rot = -0.92; P.dx = 5; P.hx = 5.4; P.hy = -2; P.wa = -1.1; P.ox = -5; P.oy = -1.2; }
+  else { P.rot = f === 3 ? -1.55 : -1.49; P.dx = 12.5; P.dy = f === 3 ? -0.6 : 0; P.bend = 0; P.ra = 0.12; P.rk = 0.1; P.la = 0.05; P.lk = 0.1; P.hx = 3.6; P.hy = 9.4; P.ox = -4.2; P.oy = -1.6; }
+}
+
+function poseFor(L: Look, wk: string, strip: string, f: number, mounted: boolean): ManPose {
+  const P = pose0();
+  P.seat = mounted;
+  carry(P, wk, L);
+  if (strip === 'base') { if (f >= WALK0) { if (!mounted) walk(P, f - WALK0, wk); else P.sway = 1.6; } else P.breath = f === 1 ? 0.6 : 0; }
+  else if (strip === 'attack') attack(P, f, wk, L);
+  else if (strip === 'death') { if (!mounted || f >= 3) { P.seat = false; death(P, f); } else { P.bend = [-0.35, 0.4, 0.1][f]; P.hx = 6; P.hy = -1; P.wa = -2; P.ox = -5; P.oy = 1; } }
+  else work(P, strip, f);
+  return P;
+}
+
+function legPts(hx: number, hy: number, a: number, k: number): number[] {
+  const kx = hx + Math.sin(a) * THIGH, ky = hy + Math.cos(a) * THIGH, b = a - k;
+  return [hx, hy, kx, ky, kx + Math.sin(b) * SHIN, ky + Math.cos(b) * SHIN];
+}
+/** Elbow of a two-bone arm; the elbow bends down and back from the reach. */
+function elbow(sx: number, sy: number, hx: number, hy: number): [number, number] {
+  const dx = hx - sx, dy = hy - sy, d = Math.hypot(dx, dy) || 0.01;
+  if (d >= UARM + FARM - 0.05) return [sx + (dx * UARM) / d, sy + (dy * UARM) / d];
+  const a = Math.atan2(dy, dx) + Math.acos(Math.max(-1, Math.min(1, (UARM * UARM + d * d - FARM * FARM) / (2 * UARM * d))));
+  return [sx + Math.cos(a) * UARM, sy + Math.sin(a) * UARM];
+}
+
+/** Weapons and tools, held in the hand at (hx, hy) and pointing along angle a. */
+function weapon(x: Ctx, kind: string, hx: number, hy: number, a: number, metal: string, P: ManPose) {
+  const c = Math.cos(a), s = Math.sin(a), nx = -s, ny = c, wl = P.wl;
   switch (kind) {
     case 'sword': case 'long': {
-      const len = kind === 'long' ? 14 : 11;
-      const a = [-1.25, -2.35, -0.15, -0.6][act];
-      bar(a, len, metal, 2);
-      bar(a, len * 0.55, 'rgba(255,255,255,0.35)', 0.7);
-      const c = Math.cos(a + 1.57), s = Math.sin(a + 1.57);
-      line(x, hx - c * 2.4, hy - s * 2.4, hx + c * 2.4, hy + s * 2.4, '#5a4326', 1.7);
-      circ(x, hx - Math.cos(a) * 1.6, hy - Math.sin(a) * 1.6, 1, '#c9a24a');
+      const len = (kind === 'long' ? 13 : 10.5) * wl;
+      line(x, hx - c * 1.8, hy - s * 1.8, hx + c * 1.2, hy + s * 1.2, '#5a4326', 1.5); // grip
+      line(x, hx + c * 1.4, hy + s * 1.4, hx + c * len, hy + s * len, metal, 1.8);
+      line(x, hx + c * 1.8, hy + s * 1.8, hx + c * len * 0.6, hy + s * len * 0.6, 'rgba(255,255,255,0.4)', 0.6);
+      line(x, hx + c * 1.3 - nx * 2.2, hy + s * 1.3 - ny * 2.2, hx + c * 1.3 + nx * 2.2, hy + s * 1.3 + ny * 2.2, '#6a5030', 1.4);
+      circ(x, hx - c * 2.2, hy - s * 2.2, 0.9, '#c9a24a');
       break;
     }
     case 'axe': case 'greataxe': case 'hatchet': case 'pick': case 'hoe': case 'hammer': {
-      const len = kind === 'greataxe' ? 13 : 9.5;
-      const a = [-1.35, -2.5, -0.2, -0.75][act];
-      const [tx, ty] = bar(a, len, WOOD, kind === 'greataxe' ? 1.9 : 1.6, 2);
-      const c = Math.cos(a), s = Math.sin(a), nx = -s, ny = c;
-      if (kind === 'pick') { line(x, tx - nx * 4.5 - c, ty - ny * 4.5 - s, tx + nx * 4.5 - c, ty + ny * 4.5 - s, '#8d9299', 1.9); }
-      else if (kind === 'hoe') { line(x, tx, ty, tx + nx * 4, ty + ny * 4, '#8d9299', 2); }
-      else if (kind === 'hammer') { rrect(x, tx - 2.6, ty - 2.2, 5.2, 4.4, 1, '#7d7f84'); }
+      const len = (kind === 'greataxe' ? 13 : kind === 'hoe' ? 11 : kind === 'hammer' ? 7 : kind === 'pick' ? 9.5 : 8.6) * wl;
+      line(x, hx - c * 2.2, hy - s * 2.2, hx + c * len, hy + s * len, WOOD, kind === 'greataxe' ? 1.8 : 1.45);
+      const tx = hx + c * len, ty = hy + s * len;
+      if (kind === 'pick') { x.strokeStyle = '#8d9299'; x.lineWidth = 1.6; x.beginPath(); x.moveTo(tx - nx * 4.4 - c * 1.6, ty - ny * 4.4 - s * 1.6); x.quadraticCurveTo(tx + c * 0.8, ty + s * 0.8, tx + nx * 4.4 - c * 1.6, ty + ny * 4.4 - s * 1.6); x.stroke(); }
+      else if (kind === 'hoe') { line(x, tx, ty, tx + nx * 3.6 - c * 1, ty + ny * 3.6 - s * 1, '#8d9299', 1.9); }
+      else if (kind === 'hammer') { x.save(); x.translate(tx, ty); x.rotate(a); rrect(x, -1.6, -2.6, 3.4, 5.2, 0.8, '#7d7f84'); x.fillStyle = 'rgba(255,255,255,0.3)'; x.fillRect(-1.4, -2.4, 1, 4.8); x.restore(); }
       else {
-        const k = kind === 'greataxe' ? 1.5 : 1;
-        poly(x, [tx - c * 2.4 * k, ty - s * 2.4 * k, tx + nx * 5 * k - c * 3.6 * k, ty + ny * 5 * k - s * 3.6 * k, tx + nx * 5.6 * k + c * 1.6 * k, ty + ny * 5.6 * k + s * 1.6 * k, tx + c * 1.2 * k, ty + s * 1.2 * k], kind === 'hatchet' ? '#9aa0a7' : metal);
-        if (kind === 'greataxe') poly(x, [tx - c * 2.4, ty - s * 2.4, tx - nx * 6 - c * 4.4, ty - ny * 6 - s * 4.4, tx - nx * 6.6 + c * 2, ty - ny * 6.6 + s * 2, tx + c * 1.2, ty + s * 1.2], metal);
+        const k = kind === 'greataxe' ? 1.35 : kind === 'hatchet' ? 0.85 : 1;
+        poly(x, [tx - c * 2.2 * k, ty - s * 2.2 * k, tx + nx * 4.6 * k - c * 3.4 * k, ty + ny * 4.6 * k - s * 3.4 * k, tx + nx * 5.2 * k + c * 1.4 * k, ty + ny * 5.2 * k + s * 1.4 * k, tx + c * 1.1 * k, ty + s * 1.1 * k], kind === 'hatchet' ? '#9aa0a7' : metal);
+        line(x, tx + nx * 4.8 * k - c * 3 * k, ty + ny * 4.8 * k - s * 3 * k, tx + nx * 5.2 * k + c * 1.2 * k, ty + ny * 5.2 * k + s * 1.2 * k, 'rgba(255,255,255,0.5)', 0.6);
+        if (kind === 'greataxe') poly(x, [tx - c * 2.2, ty - s * 2.2, tx - nx * 5.6 - c * 4, ty - ny * 5.6 - s * 4, tx - nx * 6.2 + c * 1.8, ty - ny * 6.2 + s * 1.8, tx + c * 1.1, ty + s * 1.1], metal);
       }
       break;
     }
     case 'spear': case 'pike': case 'lance': case 'huntspear': {
-      const len = kind === 'pike' ? 22 : kind === 'lance' ? 19 : 15;
-      let a = -1.52, back = len * 0.42, ox = 0;
-      if (kind === 'lance') { a = act === 0 ? -0.75 : -0.08; back = 7; }
-      else if (act === 1) { a = -0.12; back = len * 0.62; ox = -2; } else if (act === 2) { a = -0.06; back = len * 0.3; ox = 3.5; } else if (act === 3) { a = -0.3; back = len * 0.45; }
-      const c = Math.cos(a), s = Math.sin(a), bx = hx + ox;
-      line(x, bx - c * back, hy - s * back, bx + c * (len - back), hy + s * (len - back), kind === 'lance' ? '#8a6238' : WOOD, kind === 'lance' ? 1.9 : 1.5);
-      const tx = bx + c * (len - back), ty = hy + s * (len - back), nx = -s, ny = c;
-      poly(x, [tx + c * 4, ty + s * 4, tx + nx * 1.5, ty + ny * 1.5, tx - nx * 1.5, ty - ny * 1.5], metal);
-      if (kind === 'lance') poly(x, [tx - c * 2, ty - s * 2, tx - c * 8 + nx * 4, ty - s * 8 + ny * 4, tx - c * 7, ty - s * 7], 'rgba(255,255,255,0.85)');
+      const len = kind === 'pike' ? 23 : kind === 'lance' ? 20 : kind === 'huntspear' ? 13 : 16, back = len * P.slide;
+      const bx = hx - c * back, by = hy - s * back, tx = hx + c * (len - back), ty = hy + s * (len - back);
+      line(x, bx, by, tx, ty, kind === 'lance' ? '#8a6238' : WOOD, kind === 'lance' ? 1.8 : 1.35);
+      if (kind === 'lance') { line(x, hx + c * 1.4 - nx * 1.6, hy + s * 1.4 - ny * 1.6, hx + c * 1.4 + nx * 1.6, hy + s * 1.4 + ny * 1.6, metal, 1.3); poly(x, [tx - c * 2, ty - s * 2, tx - c * 7.5 + nx * 3.6, ty - s * 7.5 + ny * 3.6, tx - c * 6.5, ty - s * 6.5], 'rgba(255,255,255,0.85)'); }
+      poly(x, [tx + c * 3.8, ty + s * 3.8, tx + nx * 1.3, ty + ny * 1.3, tx - nx * 1.3, ty - ny * 1.3], metal);
       break;
     }
     case 'bow': case 'longbow': {
-      const r = kind === 'longbow' ? 9.5 : 7;
-      const up = act === 0 ? 0 : -2.5, fx = hx + (act === 0 ? -1 : 2.5), fy = hy + up;
-      x.strokeStyle = kind === 'longbow' ? '#8a6238' : WOOD; x.lineWidth = 1.6; x.beginPath(); x.arc(fx - r * 0.7, fy, r, -1.15, 1.15); x.stroke();
-      const sx = fx - r * 0.7 + Math.cos(1.15) * r, sy = Math.sin(1.15) * r;
-      if (act === 1) { line(x, sx, fy - sy, fx - 6.5, fy, '#e8e2d2', 0.6); line(x, sx, fy + sy, fx - 6.5, fy, '#e8e2d2', 0.6); line(x, fx - 6.5, fy, fx + r * 0.45, fy, '#d8c9a8', 0.9); poly(x, [fx + r * 0.45 + 2, fy, fx + r * 0.45, fy - 1.2, fx + r * 0.45, fy + 1.2], metal); }
-      else line(x, sx, fy - sy, sx, fy + sy, '#e8e2d2', 0.6);
+      const r = kind === 'longbow' ? 9.4 : 7, bend = P.draw === 2 ? 1.0 : 1.12;
+      const cx = hx - r * 0.72, s1 = Math.sin(bend) * r, ex = cx + Math.cos(bend) * r;
+      x.strokeStyle = kind === 'longbow' ? '#8a6238' : WOOD; x.lineWidth = 1.5; x.beginPath(); x.arc(cx, hy, r, -bend, bend); x.stroke();
+      const str = '#e8e2d2';
+      if (P.draw === 1 || P.draw === 2) {
+        line(x, ex, hy - s1, P.ox, P.oy, str, 0.55); line(x, ex, hy + s1, P.ox, P.oy, str, 0.55);
+        line(x, P.ox, P.oy, hx + 2.6, hy + (P.oy - hy) * 0.1, '#d8c9a8', 0.85);
+        poly(x, [hx + 4.4, hy, hx + 2.4, hy - 1.1, hx + 2.4, hy + 1.1], metal);
+        line(x, P.ox - 0.4, P.oy - 0.6, P.ox + 1.6, P.oy - 0.4, '#f3ead8', 0.9);
+      } else line(x, ex, hy - s1, ex + (P.draw === 3 ? -0.8 : 0), hy + s1, str, 0.55);
       break;
     }
     case 'crossbow': {
-      const lvl = act === 0 ? 0.5 : 0, c = Math.cos(lvl), s = Math.sin(lvl);
-      line(x, hx - c * 3, hy - s * 3, hx + c * 8, hy + s * 8, WOOD, 2.1);
-      line(x, hx + c * 6 - s * 5.5, hy + s * 6 + c * 5.5, hx + c * 6 + s * 5.5, hy + s * 6 - c * 5.5, metal, 1.5);
-      if (act === 1) line(x, hx + c * 1, hy + s * 1, hx + c * 8.5, hy + s * 8.5, '#d8c9a8', 0.9);
+      line(x, hx - c * 3.4, hy - s * 3.4, hx + c * 7.6, hy + s * 7.6, WOOD, 2);
+      line(x, hx + c * 6 - nx * 4.8, hy + s * 6 - ny * 4.8, hx + c * 6 + nx * 4.8, hy + s * 6 + ny * 4.8, metal, 1.4);
+      if (P.draw === 1) { line(x, hx + c * 6 - nx * 4.6, hy + s * 6 - ny * 4.6, hx + c * 1.4, hy + s * 1.4, '#e8e2d2', 0.5); line(x, hx + c * 6 + nx * 4.6, hy + s * 6 + ny * 4.6, hx + c * 1.4, hy + s * 1.4, '#e8e2d2', 0.5); line(x, hx + c * 1.4, hy + s * 1.4, hx + c * 8.4, hy + s * 8.4, '#4a3826', 0.9); }
       break;
     }
     case 'staff': {
-      const lift = act === 1 || act === 2 ? -3 : 0;
-      line(x, hx, hy + 12 + lift, hx, hy - 13 + lift, WOOD, 1.5);
-      line(x, hx - 2.4, hy - 10 + lift, hx + 2.4, hy - 10 + lift, '#d9c36a', 1.4); line(x, hx, hy - 14 + lift, hx, hy - 6.5 + lift, '#d9c36a', 1.4);
-      if (act === 2) { const g = x.createRadialGradient(hx, hy - 10 + lift, 0, hx, hy - 10 + lift, 8); g.addColorStop(0, 'rgba(180,255,170,0.9)'); g.addColorStop(1, 'rgba(180,255,170,0)'); x.fillStyle = g; x.beginPath(); x.arc(hx, hy - 10 + lift, 8, 0, 6.3); x.fill(); }
+      line(x, hx - c * 11, hy - s * 11, hx + c * 12.5, hy + s * 12.5, WOOD, 1.4);
+      const tx = hx + c * 10, ty = hy + s * 10;
+      line(x, tx - nx * 2.2, ty - ny * 2.2, tx + nx * 2.2, ty + ny * 2.2, '#d9c36a', 1.3); line(x, hx + c * 13.4, hy + s * 13.4, hx + c * 6.6, hy + s * 6.6, '#d9c36a', 1.3);
+      if (P.glow) { const g = x.createRadialGradient(tx, ty, 0, tx, ty, 8); g.addColorStop(0, 'rgba(180,255,170,0.9)'); g.addColorStop(1, 'rgba(180,255,170,0)'); x.fillStyle = g; x.beginPath(); x.arc(tx, ty, 8, 0, 6.3); x.fill(); }
       break;
     }
-    case 'basket': rrect(x, hx - 3, hy + (act === 2 ? 3 : 0), 6.5, 4.5, 1.5, '#b08a57'); line(x, hx - 2.5, hy + (act === 2 ? 4.2 : 1.2), hx + 3, hy + (act === 2 ? 4.2 : 1.2), '#8a6238', 0.7); break;
   }
 }
 
-function drawHorse(x: Ctx, kind: string, color: string, rank: number, rc: string, pose: Pose, down: boolean) {
+/** Horse pose: gait phase (radians, or -1 standing), pitch, legs folded (0-1) and lying on its side. */
+interface HorsePose { t: number; pitch: number; fold: number; lie: boolean; breath: number }
+
+/** Returns the saddle point so the rider rides with the horse. */
+function drawHorse(x: Ctx, kind: string, color: string, rank: number, rc: string, H: HorsePose): [number, number] {
   const hc = kind === 'scout' ? '#9a7850' : kind === 'royal' ? '#ece6d8' : kind === 'war' ? '#3f3632' : '#6f4e35';
   const dk = shade(hc, -0.34), lt = shade(hc, 0.16), mane = kind === 'royal' ? '#cfc6b2' : shade(hc, -0.5);
-  const by = (down ? -5 : -13) - pose.breath * 0.4;
-  if (!down) {
-    // legs: a rolling gait built from the walk cycle, with knees, fetlocks and hooves
-    const s = pose.leg;
-    const leg = (lx: number, sw: number, far: boolean) => {
-      const c = far ? dk : hc, kx = lx + sw * 2.3, ky = -6.4, fx = kx + sw * 2.9 - 0.5;
-      line(x, lx, -10.8, kx, ky, c, far ? 2.2 : 2.6); line(x, kx, ky, fx, -1.2, c, far ? 1.7 : 1.9);
-      if (!far) line(x, lx - 0.5, -10.4, kx - 0.5, ky, lt, 0.6);
-      line(x, fx - 0.9, -0.5, fx + 1.1, -0.5, '#231a14', 2);
-    };
-    leg(-6.5, -s, true); leg(6.5, s, true); leg(-8.4, s, false); leg(8.4, -s, false);
-  }
+  const UL = 5.4, LL = 5.8;
+  // legs: hind far, hind near, fore far, fore near; a gallop puts the hinds down together, then the fores
+  const legs: [number, number, boolean, boolean][] = [[-7, 0, true, false], [-8.6, 0.13, false, false], [7, 0.5, true, true], [8.6, 0.63, false, true]];
+  const geo = legs.map(([lx, off, far, fore]) => {
+    let a = 0, k = 0;
+    if (H.t >= 0) { const ph = H.t + off * TAU, sn = Math.sin(ph), cs = Math.cos(ph); a = (fore ? 0.62 : 0.5) * sn + (fore ? 0.08 : -0.06); k = (fore ? 1.25 : -0.9) * Math.max(0, cs) ** 1.2; }
+    else { a = fore ? 0.05 : -0.04; k = fore ? 0 : -0.15; }
+    if (H.fold > 0) { a = a * (1 - H.fold) + (fore ? 1.25 : -1.2) * H.fold; k = k * (1 - H.fold) + (fore ? 2.5 : -2.4) * H.fold; }
+    const kx = Math.sin(a) * UL, ky = Math.cos(a) * UL, b = a - k;
+    return { lx, far, fore, kx, ky, fx: kx + Math.sin(b) * LL, fy: ky + Math.cos(b) * LL };
+  });
+  const drop = Math.max(...geo.map((g) => g.fy));
+  const by = H.lie ? -4.4 : -drop - 3 - H.breath * 0.3; // the barrel's centre
+  const p = H.pitch;
+  const hipY = (lx: number) => by + 2.6 + lx * p;
+  const leg = (g: (typeof geo)[number]) => {
+    const c = g.far ? dk : hc, hy = hipY(g.lx);
+    if (H.lie) { // on its side: legs stretched out towards the viewer
+      const sx = g.lx, sy = by + 3; const ex = sx + (g.fore ? 4 : -3) + (g.far ? 1 : 0), ey = sy + 5.5 + (g.far ? -1.5 : 0);
+      line(x, sx, sy, ex, ey, c, 2.2); line(x, ex, ey, ex + (g.fore ? 4.5 : 3.6), ey + 1, c, 1.7); line(x, ex + (g.fore ? 4.5 : 3.6), ey + 0.6, ex + (g.fore ? 5.4 : 4.6), ey + 1.6, '#231a14', 1.8);
+      return;
+    }
+    line(x, g.lx, hy, g.lx + g.kx, hy + g.ky, c, g.far ? 2.3 : 2.7);
+    line(x, g.lx + g.kx, hy + g.ky, g.lx + g.fx, hy + g.fy, c, g.far ? 1.6 : 1.8);
+    if (!g.far) line(x, g.lx - 0.5, hy + 0.4, g.lx + g.kx - 0.5, hy + g.ky, lt, 0.6);
+    const hx = g.lx + g.fx, hfy = hy + g.fy;
+    line(x, hx - 0.9, hfy + 0.4, hx + 1.1, hfy + 0.4, '#231a14', 1.9);
+  };
+  if (!H.lie) for (const g of geo) if (g.far) leg(g);
+  x.save();
+  x.translate(0, by); x.rotate(p); // body, neck and head pitch together
+  if (H.lie) x.scale(1.04, 0.86); // fallen on its side
+  const nb = H.t >= 0 ? Math.sin(H.t + 1.4) * 0.9 : 0; // the head nods with the stride
   // barrel, hindquarters and chest
-  ell(x, 0, by, 11.4, 5.5, hc); ell(x, -6.6, by - 1.2, 5.8, 5, hc); ell(x, 7, by - 0.6, 4.8, 5, hc);
-  ell(x, 0.5, by + 2.8, 10, 2.6, dk); // belly in shade
-  ell(x, -6.6, by - 3.4, 3.6, 1.7, lt); ell(x, 2, by - 3.8, 6, 1.3, lt);
+  ell(x, 0, 0, 11.4, 5.4, hc); ell(x, -6.6, -1.2, 5.8, 5, hc); ell(x, 7, -0.6, 4.8, 5, hc);
+  ell(x, 0.5, 2.8, 10, 2.5, dk); // belly in shade
+  ell(x, -6.6, -3.4, 3.6, 1.6, lt); ell(x, 2, -3.8, 6, 1.2, lt);
   // neck, head and ears
-  poly(x, [5.5, by - 4.6, 10.4, by - 13.4, 14.4, by - 12.2, 13.4, by - 3.6, 9, by + 1.4], hc);
-  poly(x, [9.6, by - 2.2, 13.4, by - 3.6, 14, by - 8, 12, by - 5], dk);
-  poly(x, [10.2, by - 13.8, 14.6, by - 13.2, 18.6, by - 9.6, 18.4, by - 7.2, 15.6, by - 6.4, 12.2, by - 8.6], hc);
-  poly(x, [15.6, by - 6.4, 18.4, by - 7.2, 18.6, by - 9, 16.4, by - 8.2], dk);
-  poly(x, [10.6, by - 13.4, 10.2, by - 16.6, 12, by - 14], hc); poly(x, [12.2, by - 13.6, 12.6, by - 16.4, 13.8, by - 13.4], dk);
-  circ(x, 15, by - 10.6, 0.7, '#120d0a'); circ(x, 17.8, by - 8.3, 0.4, '#120d0a');
-  // mane and tail
-  x.strokeStyle = mane; x.lineWidth = 2.1; x.beginPath(); x.moveTo(6.4, by - 5); x.quadraticCurveTo(8, by - 10, 10.8, by - 13.6); x.stroke();
-  x.lineWidth = 2.3; x.beginPath(); x.moveTo(-11.6, by - 2.6); x.quadraticCurveTo(-15.5 - pose.leg, by - 1, -15 - pose.leg * 1.6, by + 6); x.stroke();
-  x.lineWidth = 1; x.beginPath(); x.moveTo(-12, by - 1.6); x.quadraticCurveTo(-14 - pose.leg, by + 1, -13.2 - pose.leg * 1.6, by + 6.4); x.stroke();
+  x.save(); x.translate(7, -2); x.rotate(nb * 0.06 + (H.lie ? 0.95 : 0)); x.translate(-7, 2);
+  poly(x, [5.5, -4.6, 10.4, -13.4, 14.4, -12.2, 13.4, -3.6, 9, 1.4], hc);
+  poly(x, [9.6, -2.2, 13.4, -3.6, 14, -8, 12, -5], dk);
+  poly(x, [10.2, -13.8, 14.6, -13.2, 18.6, -9.6, 18.4, -7.2, 15.6, -6.4, 12.2, -8.6], hc);
+  poly(x, [15.6, -6.4, 18.4, -7.2, 18.6, -9, 16.4, -8.2], dk);
+  poly(x, [10.6, -13.4, 10.2, -16.6, 12, -14], hc); poly(x, [12.2, -13.6, 12.6, -16.4, 13.8, -13.4], dk);
+  circ(x, 15, -10.6, 0.7, '#120d0a'); circ(x, 17.8, -8.3, 0.4, '#120d0a');
+  x.strokeStyle = mane; x.lineWidth = 2.1; x.beginPath(); x.moveTo(6.4, -5); x.quadraticCurveTo(8, -10, 10.8, -13.6); x.stroke();
+  if (kind === 'royal') { poly(x, [10.6, -13.2, 14.6, -12, 13.2, -5.6, 9.4, -2.4], color); x.fillStyle = '#f3e7b8'; x.fillRect(10.4, -9, 3.6, 0.9); }
+  line(x, 14.4, -12.6, 16.6, -7, '#2a211c', 0.7); line(x, 12.4, -9.4, 15.6, -10.4, '#2a211c', 0.6); // bridle
+  x.restore();
+  // tail streams out at the gallop
+  const tl = H.t >= 0 ? 2.2 + Math.sin(H.t) * 0.8 : 0;
+  x.strokeStyle = mane; x.lineWidth = 2.3; x.beginPath(); x.moveTo(-11.6, -2.6); x.quadraticCurveTo(-15.5 - tl, -1 - tl * 0.6, -15 - tl * 1.6, 6 - tl * 1.6); x.stroke();
+  x.lineWidth = 1; x.beginPath(); x.moveTo(-12, -1.6); x.quadraticCurveTo(-14 - tl, 1 - tl * 0.5, -13.2 - tl * 1.6, 6.4 - tl * 1.4); x.stroke();
   if (kind === 'war' || kind === 'royal') {
-    // caparison in the faction colour, trimmed for higher ranks
-    x.fillStyle = color; x.beginPath(); x.moveTo(-10.8, by - 4); x.lineTo(8, by - 4); x.lineTo(9, by + 5.4); x.lineTo(4.4, by + 7.2); x.lineTo(-0.8, by + 5.4); x.lineTo(-6, by + 7.2); x.lineTo(-11.8, by + 5.4); x.closePath(); x.fill();
-    x.fillStyle = shade(color, -0.3); x.beginPath(); x.moveTo(-11.5, by + 2); x.lineTo(8.8, by + 2); x.lineTo(9, by + 5.4); x.lineTo(4.4, by + 7.2); x.lineTo(-0.8, by + 5.4); x.lineTo(-6, by + 7.2); x.lineTo(-11.8, by + 5.4); x.closePath(); x.fill();
-    x.fillStyle = 'rgba(255,255,255,0.75)'; x.fillRect(-4.6, by - 1.6, 1.3, 4.6); x.fillRect(-6.4, by - 0.1, 4.9, 1.3);
-    if (kind === 'royal') { x.fillStyle = '#f3e7b8'; x.fillRect(-10.8, by - 4, 18.8, 1.2); poly(x, [10.6, by - 13.2, 14.6, by - 12, 13.2, by - 5.6, 9.4, by - 2.4], color); x.fillStyle = '#f3e7b8'; x.fillRect(10.4, by - 9, 3.6, 0.9); }
-    if (rank >= 2) { x.fillStyle = rc; x.fillRect(-10.8, by - 4, 18.8, 1.3); }
-    if (rank >= 3) { x.fillStyle = rc; x.fillRect(-11.6, by + 4.6, 20.4, 0.9); }
+    // caparison in the faction colour, trimmed for higher ranks; it swings a little with the stride
+    const sw = H.t >= 0 ? Math.sin(H.t) * 0.8 : 0;
+    x.fillStyle = color; x.beginPath(); x.moveTo(-10.8, -4); x.lineTo(8, -4); x.lineTo(9 + sw, 5.4); x.lineTo(4.4 + sw, 7.2); x.lineTo(-0.8 + sw, 5.4); x.lineTo(-6 + sw, 7.2); x.lineTo(-11.8 + sw, 5.4); x.closePath(); x.fill();
+    x.fillStyle = shade(color, -0.3); x.beginPath(); x.moveTo(-11.5, 2); x.lineTo(8.8, 2); x.lineTo(9 + sw, 5.4); x.lineTo(4.4 + sw, 7.2); x.lineTo(-0.8 + sw, 5.4); x.lineTo(-6 + sw, 7.2); x.lineTo(-11.8 + sw, 5.4); x.closePath(); x.fill();
+    x.fillStyle = 'rgba(255,255,255,0.75)'; x.fillRect(-4.6, -1.6, 1.3, 4.6); x.fillRect(-6.4, -0.1, 4.9, 1.3);
+    if (kind === 'royal') { x.fillStyle = '#f3e7b8'; x.fillRect(-10.8, -4, 18.8, 1.2); }
+    if (rank >= 2) { x.fillStyle = rc; x.fillRect(-10.8, -4, 18.8, 1.3); }
+    if (rank >= 3) { x.fillStyle = rc; x.fillRect(-11.6, 4.6, 20.4, 0.9); }
   } else {
-    rrect(x, -4.6, by - 5.2, 8.8, 5.6, 1.4, kind === 'scout' ? '#6a4d33' : color); x.fillStyle = 'rgba(0,0,0,0.2)'; x.fillRect(-4.6, by - 1.4, 8.8, 1.8);
-    if (rank >= 1) { x.fillStyle = rc; x.fillRect(-4.6, by - 5.2, 8.8, 1); }
+    rrect(x, -4.6, -5.2, 8.8, 5.6, 1.4, kind === 'scout' ? '#6a4d33' : color); x.fillStyle = 'rgba(0,0,0,0.2)'; x.fillRect(-4.6, -1.4, 8.8, 1.8);
+    if (rank >= 1) { x.fillStyle = rc; x.fillRect(-4.6, -5.2, 8.8, 1); }
   }
-  // bridle and reins
-  line(x, 14.4, by - 12.6, 16.6, by - 7, '#2a211c', 0.7); line(x, 12.4, by - 9.4, 15.6, by - 10.4, '#2a211c', 0.6);
-  line(x, 15.8, by - 7.6, 3.5, by - 6.4, '#2a211c', 0.7);
+  line(x, 15.8 + 0, -7.6, 3.5, -6.4, '#2a211c', 0.7); // reins
+  x.restore();
+  for (const g of geo) if (!g.far || H.lie) leg(g);
+  // the saddle, carried round by the pitch
+  return [-0.5 * Math.cos(p) + 5 * Math.sin(p), by - 0.5 * Math.sin(p) - 5 * Math.cos(p)];
 }
 
-function drawMan(x: Ctx, type: string, color: string, rank: number, frame: number, tool: string) {
+function drawMan(x: Ctx, type: string, color: string, rank: number, P: ManPose, tool: string) {
   const L = LOOKS[type] ?? LOOKS.militia;
   const rc = rank > 0 ? RANK_COLORS[rank] : '';
   const metal = rank > 0 ? shade(rc, 0.12) : '#cfd4da';
   const dark = shade(color, -0.36);
-  const pose = poseOf(frame);
-  const down = frame === 8;
-  const k = L.big ? 1.1 : 1;
-  const mounted = !!L.mount;
-  // the fallen lie on their backs, head towards the way they were facing
-  if (down && !mounted) { x.translate(-11, -2.5); x.rotate(1.45); }
-  if (mounted) drawHorse(x, L.mount!, color, rank, rc, pose, down);
-  if (down && mounted) { x.translate(-17, 11.5); x.rotate(1.45); }
-  const by = (mounted ? -15 : 0) + pose.bob; // hips
   const ac = ARMOR_COL[L.armor];
-  const act = pose.act;
-  const hipY = by - 10 * k, shY = by - 20.5 * k - pose.breath;
-  const lean = act === 1 ? -1 : act === 2 ? 1.6 : 0;
+  const wk = weaponOf(L, tool);
+  x.save();
+  if (P.dx || P.dy) x.translate(P.dx, P.dy);
+  if (P.rot) x.rotate(P.rot);
+  if (L.big) x.scale(1.08, 1.08);
+  // ---- legs (world frame); the hips sit where the planted foot reaches the ground
+  let hipY: number;
+  const legc = L.armor === 'plate' ? '#9aa0a7' : L.armor === 'mail' ? '#70757c' : '#4a3b2c';
+  const far = legPts(-1.5, 0, P.la, P.lk), near = legPts(1.5, 0, P.ra, P.rk);
+  if (P.seat) hipY = 0;
+  else hipY = -Math.max(far[5], near[5]) - ANKLE + P.drop;
+  const drawLeg = (pt: number[], col: string, front: boolean) => {
+    const [a, b, c, d, e, f] = pt.map((v, i) => (i % 2 ? v + hipY : v));
+    if (L.robe) return;
+    line(x, a, b, c, d, col, 2.7); line(x, c, d, e, f, col, 2.3);
+    if (front) line(x, a + 0.5, b + 0.6, c + 0.4, d, 'rgba(255,255,255,0.2)', 0.6);
+    // boot: the last part of the shin, and the foot pointing forward
+    const t = 0.62; line(x, c + (e - c) * t, d + (f - d) * t, e, f, BOOT, 2.5);
+    const fa = Math.atan2(f - d, e - c) - 1.57; line(x, e - 0.3, f + 0.2, e + Math.cos(fa) * 2.1, f + 0.2 + Math.sin(fa) * 2.1, BOOT, 1.9);
+  };
+  if (P.seat) {
+    // astride: thigh forward along the horse's flank, shin hanging down to the stirrup
+    const pt = legPts(1, 0, 1.25, 1.42);
+    const [a, b, c, d, e, f] = pt;
+    line(x, a, b, c, d, ac || '#4a3b2c', 2.7); line(x, c, d, e, f, ac || '#4a3b2c', 2.3); line(x, c + (e - c) * 0.55, d + (f - d) * 0.55, e, f, BOOT, 2.4); line(x, e, f + 0.2, e + 1.8, f + 0.3, BOOT, 1.8);
+  }
+  // ---- everything above the hips leans with the torso
+  x.save();
+  x.translate(0, hipY); x.rotate(P.bend);
+  const shY = -TORSO - P.breath;
+  const sF = [-SHX, shY + 1.2], sN = [SHX, shY + 1.2];
+  const oH = [P.ox, shY + P.oy], wH = [P.hx, shY + P.hy];
+  const wa = P.wa - P.bend; // weapon angles are given in the world; the arms live in the torso's frame
+  if (P.two > 0) { oH[0] = wH[0] - Math.cos(wa) * P.two; oH[1] = wH[1] - Math.sin(wa) * P.two; }
   // cape for silver and gold veterans
-  if (rank >= 2 && !L.robe) { x.fillStyle = rank === 3 ? shade(color, -0.12) : dark; x.beginPath(); x.moveTo(-3.6 + lean, shY + 1); x.quadraticCurveTo(-8.5 - pose.leg, hipY - 2, -6.5 - pose.leg * 1.5, by - 3); x.lineTo(-1.5, hipY + 1); x.closePath(); x.fill(); if (rank === 3) line(x, -6.5 - pose.leg * 1.5, by - 3, -1.5, hipY + 1, rc, 0.9); }
-  if (L.quiver) { line(x, -3.4, shY + 1, -5.4, hipY - 1, '#5a3f24', 2.6); line(x, -3.6, shY - 0.6, -2.6, shY - 2.6, '#e9e2cf', 0.8); line(x, -4.4, shY - 0.2, -4.4, shY - 2.4, '#e9e2cf', 0.8); }
-  // legs
-  if (L.robe) {
-    poly(x, [-4.6, hipY - 2, 4.6, hipY - 2, 5.6 + pose.leg * 0.6, by - 0.6, -5.6 - pose.leg * 0.6, by - 0.6], '#6f5237');
-    line(x, -2 - pose.leg, by - 0.6, 2 + pose.leg, by - 0.6, BOOT, 1.6);
-  } else if (mounted) {
-    line(x, 0.5, hipY, 2.4, hipY + 6.5, ac || '#4a3b2c', 2.5); line(x, 2.4, hipY + 6.5, 3.4, hipY + 8, BOOT, 2);
-  } else {
-    const s = pose.leg * 3.4;
-    const legc = L.armor === 'plate' ? '#9aa0a7' : L.armor === 'mail' ? '#70757c' : '#4a3b2c';
-    // far leg first and darker, so the stride reads
-    line(x, -1.7, hipY, -1.7 - s, by - 1.4, shade(legc, -0.28), 3); line(x, 1.7, hipY, 1.7 + s, by - 1.4, legc, 3);
-    line(x, 1.2, hipY + 0.6, 1.2 + s, by - 2, 'rgba(255,255,255,0.22)', 0.7);
-    line(x, -1.7 - s, by - 2.2, -1.7 - s, by - 0.9, BOOT, 3.2); line(x, 1.7 + s, by - 2.2, 1.7 + s, by - 0.9, BOOT, 3.2);
-    line(x, -1.7 - s - 0.4, by - 0.4, -1.7 - s + 2, by - 0.4, BOOT, 2); line(x, 1.7 + s - 0.4, by - 0.4, 1.7 + s + 2, by - 0.4, BOOT, 2);
+  if (rank >= 2 && !L.robe) {
+    x.fillStyle = rank === 3 ? shade(color, -0.12) : dark; x.beginPath(); x.moveTo(-4.4, shY + 0.8); x.quadraticCurveTo(-8 - P.sway, -3, -6.2 - P.sway * 1.6, 2.4); x.lineTo(-1.6, 1); x.closePath(); x.fill();
+    if (rank === 3) line(x, -6.2 - P.sway * 1.6, 2.4, -1.6, 1, rc, 0.8);
   }
-  // back arm with the shield
-  const tx = -4.6 * k + lean * 0.4;
-  if (!L.robe) line(x, tx + 0.8, shY + 2, tx - 1.4, shY + 8, ac || shade(color, -0.12), 2.4);
-  // torso
-  const tw = 9.4 * k, th = hipY - shY + 1.5;
+  if (L.quiver) { line(x, -3.6, shY + 1, -5.4, -1.2, '#5a3f24', 2.4); line(x, -3.6, shY - 0.4, -2.8, shY - 2.6, '#e9e2cf', 0.7); line(x, -4.4, shY, -4.6, shY - 2.4, '#e9e2cf', 0.7); }
+  x.restore();
+  if (!P.seat) drawLeg(far, shade(legc, -0.28), false);
+  x.save(); x.translate(0, hipY); x.rotate(P.bend);
+  // far arm (behind the body unless it reaches across, as for a bow string or a hammered peg)
+  const arm = (s: number[], h: number[], col: string, w: number) => { const [ex, ey] = elbow(s[0], s[1], h[0], h[1]); line(x, s[0], s[1], ex, ey, col, w); line(x, ex, ey, h[0], h[1], col, w * 0.88); circ(x, h[0], h[1], 1.25, SKIN); };
+  const offCol = L.robe ? '#5e452e' : ac ? shade(ac, -0.15) : shade(color, -0.2);
+  if (!P.offFront && P.two === 0) arm(sF, oH, offCol, 2.3);
+  x.restore();
+  if (!P.seat) drawLeg(near, legc, true);
+  x.save(); x.translate(0, hipY); x.rotate(P.bend);
+  // ---- torso: broad at the shoulders, narrow at the waist
+  const top = shY + 0.4;
   if (L.robe) {
-    rrect(x, -tw / 2, shY, tw, th + 2, 2.4, '#6f5237');
-    x.fillStyle = color; x.fillRect(-1.1, shY + 0.5, 2.2, by - shY - 2); // faction stole
-    if (rank > 0) { x.fillStyle = rc; x.fillRect(-tw / 2, shY + 0.4, tw, 1.2); }
-    line(x, -tw / 2, hipY - 1.4, tw / 2, hipY - 1.4, '#d8cba6', 0.9);
+    poly(x, [-4.8, top, 4.8, top, 5.4 + P.ra * 2, -hipY - 1, -5.4 + P.la * 2, -hipY - 1], '#6f5237');
+    poly(x, [1.6, top, 4.8, top, 5.4 + P.ra * 2, -hipY - 1, 2, -hipY - 1], 'rgba(0,0,0,0.16)');
+    x.fillStyle = color; x.fillRect(-1, top + 0.4, 2, -hipY - top - 2.4); // faction stole
+    line(x, -4, -1.4, 4, -1.4, '#d8cba6', 0.8);
+    line(x, -1.6, -hipY - 0.6, 1.8, -hipY - 0.6, BOOT, 1.5);
+    if (rank > 0) { x.fillStyle = rc; x.fillRect(-4.8, top + 0.2, 9.6, 1.1); }
   } else {
-    rrect(x, -tw / 2 + lean * 0.5, shY, tw, th, 2.4, color);
+    const body = (col: string, y1: number) => { poly(x, [-5.1, top + 0.9, -4.3, top, 4.3, top, 5.1, top + 0.9, 3.9 + (y1 / shY) * 1.2, y1, -3.9 - (y1 / shY) * 1.2, y1], col); };
+    body(color, 0.6);
+    // tunic skirt over the thighs
+    poly(x, [-4.1, -1.6, 4.1, -1.6, 4.6 + P.ra * 1.5, 2.6, -4.6 + P.la * 1.5, 2.6], shade(color, -0.12));
     if (ac) {
-      rrect(x, -tw / 2 + lean * 0.5, shY, tw, th * 0.56, 2.4, ac);
-      if (L.armor === 'mail') { x.fillStyle = 'rgba(255,255,255,0.2)'; for (let i = 0; i < 3; i++) x.fillRect(-tw / 2 + 1 + lean * 0.5, shY + 1.4 + i * 1.9, tw - 2, 0.6); }
-      if (L.armor === 'plate') { x.fillStyle = 'rgba(255,255,255,0.35)'; x.fillRect(-tw / 2 + 1.2 + lean * 0.5, shY + 1.2, 1.4, th * 0.42); }
-      // a tabard panel keeps the faction colour readable over armour
-      x.fillStyle = color; x.fillRect(-1.7 + lean * 0.5, shY + 1.6, 3.4, th * 0.56 - 1.4);
+      body(ac, shY * 0.42);
+      if (L.armor === 'mail') { x.fillStyle = 'rgba(255,255,255,0.2)'; for (let i = 0; i < 3; i++) x.fillRect(-4, top + 1.4 + i * 1.7, 8, 0.55); }
+      if (L.armor === 'plate') { x.fillStyle = 'rgba(255,255,255,0.35)'; x.fillRect(-3.6, top + 1.1, 1.3, 3.6); }
+      x.fillStyle = color; x.fillRect(-1.5, top + 1.4, 3, -shY * 0.58 - 1.6); // a tabard panel keeps the faction colour readable over armour
     }
-    if (type === 'villager') { x.fillStyle = '#b89a6a'; x.fillRect(-2.6, shY + 3.5, 5.2, th - 3.5); }
-    if (L.fur) { x.fillStyle = '#5a4634'; x.beginPath(); x.ellipse(0, shY + 1.2, tw / 2 + 1.2, 2.6, 0, 0, 6.3); x.fill(); }
-    x.fillStyle = shade(color, -0.12); x.fillRect(-tw / 2 + lean * 0.5, hipY - 1.3, tw, 2.9); // tunic skirt
-    x.fillStyle = '#3a2a1a'; x.fillRect(-tw / 2 + lean * 0.5, hipY - 2.6, tw, 1.4); // belt
-    x.fillStyle = rank > 0 ? rc : '#c9a24a'; x.fillRect(-0.9 + lean * 0.5, hipY - 2.8, 1.8, 1.8); // buckle
-    if (rank >= 1) { x.fillStyle = rc; x.fillRect(-tw / 2 + lean * 0.5, hipY + 0.9, tw, 0.9); } // hem in the rank metal
-    if (rank >= 2) { x.fillStyle = rc; x.fillRect(-tw / 2 + lean * 0.5, shY + 0.6, tw, 1.3); }
-    // the side away from the light
-    x.fillStyle = 'rgba(0,0,0,0.17)'; x.fillRect(tw * 0.18 + lean * 0.5, shY + 1, tw * 0.32, hipY - shY + 0.6);
-    x.fillStyle = 'rgba(255,255,255,0.13)'; x.fillRect(-tw / 2 + lean * 0.5, shY + 1.4, 1.1, hipY - shY - 4);
+    if (type === 'villager') { x.fillStyle = '#b89a6a'; x.fillRect(-2.3, top + 3.2, 4.6, -top - 3.4); }
+    if (L.fur) { x.fillStyle = '#5a4634'; x.beginPath(); x.ellipse(0, top + 1, 5.8, 2.3, 0, 0, 6.3); x.fill(); }
+    x.fillStyle = '#3a2a1a'; x.fillRect(-4.1, -2.6, 8.2, 1.3); // belt
+    x.fillStyle = rank > 0 ? rc : '#c9a24a'; x.fillRect(-0.8, -2.8, 1.6, 1.7); // buckle
+    if (rank >= 1) { x.fillStyle = rc; x.fillRect(-4.5, 1.8, 9, 0.8); } // hem in the rank metal
+    if (rank >= 2) { x.fillStyle = rc; x.fillRect(-4.6, top + 0.5, 9.2, 1.2); }
+    // the side away from the light, and a lit edge
+    poly(x, [1.6, top + 0.2, 4.3, top, 5.1, top + 0.9, 3.9, -1.4, 1.2, -1.4], 'rgba(0,0,0,0.17)');
+    x.fillStyle = 'rgba(255,255,255,0.13)'; x.fillRect(-4.3, top + 1.4, 1, -top - 4);
   }
-  // shield on the back arm: always the faction colour, rimmed in the rank metal
-  if (L.shield) {
-    const sx = tx - 2.6, sy = shY + 7.5, rim = rank > 0 ? rc : '#e9e4d8';
-    if (L.shield === 'round') { circ(x, sx, sy, 5, rim); circ(x, sx, sy, 3.9, color); circ(x, sx, sy, 1.3, rank > 0 ? rc : '#c9ced4'); }
+  // shield on the off arm: always the faction colour, rimmed in the rank metal
+  if (L.shield && P.two === 0 && !P.noWeapon) {
+    const sx = oH[0] - 0.6, sy = oH[1] + 0.6, rim = rank > 0 ? rc : '#e9e4d8';
+    x.save(); x.translate(sx, sy); x.scale(0.9, 0.9);
+    if (L.shield === 'round') { circ(x, 0, 0, 5, rim); circ(x, 0, 0, 3.9, color); circ(x, 0, 0, 1.3, rank > 0 ? rc : '#c9ced4'); x.fillStyle = 'rgba(0,0,0,0.18)'; x.beginPath(); x.arc(0, 0, 3.9, -1.2, 1.6); x.fill(); }
     else {
       const w = L.shield === 'heater' ? 5 : 4.4, h = L.shield === 'kite' ? 8 : 6.4;
-      poly(x, [sx - w, sy - 5, sx + w, sy - 5, sx + w, sy + 1.2, sx, sy + h, sx - w, sy + 1.2], rim);
-      poly(x, [sx - w + 1.1, sy - 3.9, sx + w - 1.1, sy - 3.9, sx + w - 1.1, sy + 0.8, sx, sy + h - 1.7, sx - w + 1.1, sy + 0.8], color);
-      x.fillStyle = 'rgba(255,255,255,0.85)'; x.fillRect(sx - 0.55, sy - 3.4, 1.1, h + 0.6); x.fillRect(sx - w + 1.6, sy - 1.6, w * 2 - 3.2, 1.1);
-      x.fillStyle = 'rgba(0,0,0,0.18)'; x.beginPath(); x.moveTo(sx, sy - 3.9); x.lineTo(sx + w - 1.1, sy - 3.9); x.lineTo(sx + w - 1.1, sy + 0.8); x.lineTo(sx, sy + h - 1.7); x.fill();
-      if (rank > 0) circ(x, sx, sy - 1.1, 1.1, rc);
+      poly(x, [-w, -5, w, -5, w, 1.2, 0, h, -w, 1.2], rim);
+      poly(x, [-w + 1.1, -3.9, w - 1.1, -3.9, w - 1.1, 0.8, 0, h - 1.7, -w + 1.1, 0.8], color);
+      x.fillStyle = 'rgba(255,255,255,0.85)'; x.fillRect(-0.55, -3.4, 1.1, h + 0.6); x.fillRect(-w + 1.6, -1.6, w * 2 - 3.2, 1.1);
+      x.fillStyle = 'rgba(0,0,0,0.18)'; x.beginPath(); x.moveTo(0, -3.9); x.lineTo(w - 1.1, -3.9); x.lineTo(w - 1.1, 0.8); x.lineTo(0, h - 1.7); x.fill();
+      if (rank > 0) circ(x, 0, -1.1, 1.1, rc);
     }
+    x.restore();
   }
-  // head
-  const hcx = lean * 0.7, hcy = shY - 3.5;
-  x.fillStyle = shade(SKIN, -0.18); x.fillRect(hcx - 1.4, hcy + 2.6, 2.8, 2); // neck
-  circ(x, hcx, hcy, 3.7, SKIN);
-  x.fillStyle = 'rgba(120,70,40,0.22)'; x.beginPath(); x.arc(hcx, hcy, 3.7, -0.3, 1.9); x.lineTo(hcx + 0.6, hcy + 0.6); x.fill(); // jaw in shade
-  if (L.helm !== 'great') { circ(x, hcx + 1.7, hcy - 0.2, 0.6, '#2a1d14'); if (L.helm !== 'coif') line(x, hcx + 0.8, hcy + 1.9, hcx + 2.4, hcy + 1.8, 'rgba(90,50,30,0.7)', 0.5); }
-  const helmCol = rank > 0 ? rc : L.armor === 'plate' ? '#b3b9c1' : '#8f959c';
-  switch (L.helm) {
-    case 'none': x.fillStyle = '#5b4630'; x.beginPath(); x.arc(hcx, hcy - 0.4, 3.8, 3.5, 5.9); x.fill(); circ(x, hcx, hcy - 2.9, 1.7, SKIN); break;
-    case 'hat': x.fillStyle = '#5b3d24'; x.beginPath(); x.arc(hcx, hcy - 0.7, 3.8, 3.25, 6.15); x.fill(); x.fillStyle = '#c9a85c'; x.beginPath(); x.ellipse(hcx, hcy - 3.1, 5.6, 1.5, 0, 0, 6.3); x.fill(); rrect(x, hcx - 2.6, hcy - 5.6, 5.2, 3, 1.4, '#d8b96a'); break;
-    case 'hood': x.fillStyle = rank > 0 ? shade(rc, -0.2) : shade(color, -0.28); x.beginPath(); x.arc(hcx - 0.4, hcy - 0.5, 4.3, 2.5, 6.7); x.lineTo(hcx - 3.9, hcy + 3.6); x.closePath(); x.fill(); break;
-    case 'cap': x.fillStyle = rank > 0 ? rc : '#6b5137'; x.beginPath(); x.arc(hcx, hcy - 0.9, 4, 3.14, 6.28); x.fill(); break;
-    case 'coif': x.fillStyle = helmCol; x.beginPath(); x.arc(hcx - 0.2, hcy - 0.3, 4.2, 2.3, 6.9); x.fill(); circ(x, hcx + 1.2, hcy + 0.3, 2.3, SKIN); break;
-    case 'kettle': x.fillStyle = helmCol; x.beginPath(); x.arc(hcx, hcy - 1.2, 3.7, 3.14, 6.28); x.fill(); x.beginPath(); x.ellipse(hcx, hcy - 1.2, 5.9, 1.5, 0, 0, 6.3); x.fill(); x.fillStyle = 'rgba(255,255,255,0.3)'; x.fillRect(hcx - 2.4, hcy - 4.2, 1.3, 2); break;
-    case 'nasal': x.fillStyle = helmCol; x.beginPath(); x.arc(hcx, hcy - 0.6, 4.1, 3.0, 6.42); x.fill(); x.fillRect(hcx + 1.5, hcy - 1.2, 1.1, 3.8); x.fillStyle = 'rgba(255,255,255,0.3)'; x.fillRect(hcx - 2.6, hcy - 3.9, 1.3, 2.2); break;
-    case 'great': rrect(x, hcx - 4.2, hcy - 4.7, 8.4, 8.7, 2.1, helmCol); x.fillStyle = '#1e2227'; x.fillRect(hcx - 0.4, hcy - 1.8, 4.3, 1.2); x.fillStyle = 'rgba(255,255,255,0.32)'; x.fillRect(hcx - 3.1, hcy - 3.6, 1.4, 5.6); x.fillStyle = 'rgba(0,0,0,0.25)'; x.fillRect(hcx + 1.2, hcy - 0.2, 0.8, 3.6); break;
-    case 'horned': x.fillStyle = rank > 0 ? rc : '#80868d'; x.beginPath(); x.arc(hcx, hcy - 0.6, 4.1, 3.14, 6.28); x.fill(); x.strokeStyle = '#ece5d2'; x.lineWidth = 1.6; x.beginPath(); x.moveTo(hcx - 3.6, hcy - 2.2); x.quadraticCurveTo(hcx - 7.4, hcy - 3.4, hcx - 6.2, hcy - 7.4); x.stroke(); x.beginPath(); x.moveTo(hcx + 3.6, hcy - 2.2); x.quadraticCurveTo(hcx + 7.4, hcy - 3.4, hcx + 6.2, hcy - 7.4); x.stroke(); line(x, hcx - 1.6, hcy + 2.2, hcx + 2.6, hcy + 3.6, '#8a5a34', 2.2); break;
-  }
-  if (rank > 0 && (L.helm === 'none' || L.helm === 'hood' || L.helm === 'hat')) { x.strokeStyle = rc; x.lineWidth = 1.3; x.beginPath(); x.arc(hcx, hcy - 0.2, 4, 3.5, 5.9); x.stroke(); }
+  // ---- head (the helmets are drawn at the old head size and scaled down)
+  const hcx = 0.5, hcy = shY - 3.9;
+  x.fillStyle = shade(SKIN, -0.18); x.fillRect(hcx - 1.2, hcy + 2, 2.4, 2.2); // neck
+  x.save(); x.translate(hcx, hcy); x.scale(HEAD_R / 3.7, HEAD_R / 3.7);
+  helm(x, L, color, rank, rc, type);
+  x.restore();
   // pauldrons mark every veteran
-  if (rank > 0 && !L.robe) { circ(x, -tw / 2 + 0.6 + lean * 0.5, shY + 1.5, 2.6, rc); circ(x, tw / 2 - 0.6 + lean * 0.5, shY + 1.5, 2.6, rc); circ(x, -tw / 2 + 0.1 + lean * 0.5, shY + 0.9, 0.9, shade(rc, 0.55)); }
-  // plume and crest
-  if (rank === 3 || type === 'royalKnight') {
-    x.fillStyle = rank === 3 ? '#fff3b0' : color; x.beginPath(); x.moveTo(hcx - 1, hcy - 4.2); x.quadraticCurveTo(hcx - 6, hcy - 12.5, hcx + 2.8, hcy - 10.5); x.quadraticCurveTo(hcx - 0.4, hcy - 8.6, hcx + 1.1, hcy - 4.2); x.closePath(); x.fill();
-    if (rank === 3) circ(x, hcx - 0.6, hcy - 9, 1.3, color);
-  } else if (rank === 2 && !['hood', 'none', 'hat'].includes(L.helm)) line(x, hcx, hcy - 4.4, hcx, hcy - 7.8, color, 1.8);
-  // weapon arm
-  const wk = tool || L.weapon;
-  let hx = 5.6, hy = shY + 8;
-  if (wk === 'bow' || wk === 'longbow') { hx = act ? 7.4 : 5.4; hy = shY + (act ? 3.5 : 7.5); }
-  else if (wk === 'crossbow') { hx = 5.2; hy = shY + (act ? 3.4 : 6.5); }
-  else if (wk === 'spear' || wk === 'pike' || wk === 'huntspear') { hx = act === 2 ? 7.4 : act === 1 ? 3.2 : 5.2; hy = shY + (act ? 4.6 : 7); }
-  else if (wk === 'lance') { hx = 5.6; hy = shY + (act ? 5.4 : 6.2); }
-  else if (wk === 'staff') { hx = 6; hy = shY + 6 + (act === 1 || act === 2 ? -3 : 0); }
-  else if (wk === 'basket') { hx = 5.2; hy = shY + (act === 2 ? 11 : 9); }
-  else if (wk !== 'none') { hx = [5.6, 2.2, 8.2, 6.6][act]; hy = shY + [8, 0.5, 5.4, 8][act]; }
+  if (rank > 0 && !L.robe) { circ(x, -4.3, shY + 1.4, 2.3, rc); circ(x, 4.3, shY + 1.4, 2.3, rc); circ(x, -4.7, shY + 0.8, 0.8, shade(rc, 0.55)); }
+  // ---- weapon arm and weapon
   const armc = L.robe ? '#6f5237' : ac || shade(color, 0.08);
-  line(x, tw / 2 - 1.2 + lean * 0.5, shY + 2.2, hx, hy, armc, 2.7);
-  line(x, tw / 2 - 1.6 + lean * 0.5, shY + 1.8, (tw / 2 - 1.6 + lean * 0.5 + hx) / 2, (shY + 1.8 + hy) / 2 - 0.5, 'rgba(255,255,255,0.2)', 0.7);
-  circ(x, hx, hy, 1.5, SKIN); circ(x, hx + 0.3, hy + 0.4, 0.8, shade(SKIN, -0.15));
-  if (wk !== 'none') weapon(x, wk, hx, hy, act, metal);
-  if ((wk === 'bow' || wk === 'longbow') && act === 1) line(x, -tw / 2 + 1, shY + 2.2, hx - 7.2, hy + 0.2, ac || shade(color, 0.08), 2.3); // drawing arm
-  if (rank > 0 && L.robe) { x.strokeStyle = rc; x.lineWidth = 1; x.strokeRect(-tw / 2 + 0.5, shY + 0.5, tw - 1, 1); }
+  if (P.noWeapon) { arm(sN, wH, armc, 2.5); }
+  else {
+    if (wk !== 'none' && wk !== 'basket') weapon(x, wk, wH[0], wH[1], wa, metal, { ...P, ox: oH[0], oy: oH[1] });
+    if (P.two > 0) arm(sF, oH, offCol, 2.3);
+    arm(sN, wH, armc, 2.5);
+    line(x, sN[0] - 0.3, sN[1] - 0.4, (sN[0] + wH[0]) / 2, (sN[1] + wH[1]) / 2 - 0.6, 'rgba(255,255,255,0.18)', 0.6);
+    if (P.offFront) arm(sF, oH, offCol, 2.3);
+    if (wk === 'basket') { const bx = oH[0], by2 = oH[1]; rrect(x, bx - 3.2, by2 - 0.6, 6.4, 4.6, 1.6, '#b08a57'); line(x, bx - 2.6, by2 + 1, bx + 2.6, by2 + 1, '#8a6238', 0.6); circ(x, bx - 1, by2 - 0.4, 1, '#c2233a'); circ(x, bx + 1, by2 - 0.6, 1, '#c2233a'); }
+  }
+  if (rank > 0 && L.robe) { x.strokeStyle = rc; x.lineWidth = 0.9; x.strokeRect(-4.2, shY + 0.6, 8.4, 0.9); }
+  x.restore();
+  x.restore();
+  // a dropped weapon lies on the ground beside the body
+  if (P.noWeapon && wk !== 'none' && wk !== 'basket') {
+    const sP: ManPose = { ...P, slide: 0.3, draw: 0, wl: 1 };
+    if (wk === 'bow' || wk === 'longbow') { x.save(); x.translate(2, 1.4); x.rotate(-1.57); x.scale(1, 0.6); weapon(x, wk, 0, 0, 0, metal, sP); x.restore(); }
+    else weapon(x, wk, 1, 1.2, wk === 'staff' ? 0 : -0.12, metal, sP);
+  }
 }
 
-function drawSiege(x: Ctx, type: string, color: string, rank: number, frame: number) {
+/** Head and helmet, centred on the origin at the old head size (radius 3.7). */
+function helm(x: Ctx, L: Look, color: string, rank: number, rc: string, type: string) {
+  circ(x, 0, 0, 3.7, SKIN);
+  x.fillStyle = 'rgba(120,70,40,0.22)'; x.beginPath(); x.arc(0, 0, 3.7, -0.3, 1.9); x.lineTo(0.6, 0.6); x.fill(); // jaw in shade
+  if (L.helm !== 'great') { circ(x, 1.7, -0.2, 0.6, '#2a1d14'); if (L.helm !== 'coif') line(x, 0.8, 1.9, 2.4, 1.8, 'rgba(90,50,30,0.7)', 0.5); }
+  const helmCol = rank > 0 ? rc : L.armor === 'plate' ? '#b3b9c1' : '#8f959c';
+  switch (L.helm) {
+    case 'none': x.fillStyle = '#5b4630'; x.beginPath(); x.arc(0, -0.4, 3.8, 3.5, 5.9); x.fill(); circ(x, 0, -2.9, 1.7, SKIN); break;
+    case 'hat': x.fillStyle = '#5b3d24'; x.beginPath(); x.arc(0, -0.7, 3.8, 3.25, 6.15); x.fill(); x.fillStyle = '#c9a85c'; x.beginPath(); x.ellipse(0, -3.1, 5.6, 1.5, 0, 0, 6.3); x.fill(); rrect(x, -2.6, -5.6, 5.2, 3, 1.4, '#d8b96a'); break;
+    case 'hood': x.fillStyle = rank > 0 ? shade(rc, -0.2) : shade(color, -0.28); x.beginPath(); x.arc(-0.4, -0.5, 4.3, 2.5, 6.7); x.lineTo(-3.9, 3.6); x.closePath(); x.fill(); break;
+    case 'cap': x.fillStyle = rank > 0 ? rc : '#6b5137'; x.beginPath(); x.arc(0, -0.9, 4, 3.14, 6.28); x.fill(); break;
+    case 'coif': x.fillStyle = helmCol; x.beginPath(); x.arc(-0.2, -0.3, 4.2, 2.3, 6.9); x.fill(); circ(x, 1.2, 0.3, 2.3, SKIN); circ(x, 1.8, 0, 0.55, '#2a1d14'); break;
+    case 'kettle': x.fillStyle = helmCol; x.beginPath(); x.arc(0, -1.2, 3.7, 3.14, 6.28); x.fill(); x.beginPath(); x.ellipse(0, -1.2, 5.9, 1.5, 0, 0, 6.3); x.fill(); x.fillStyle = 'rgba(255,255,255,0.3)'; x.fillRect(-2.4, -4.2, 1.3, 2); break;
+    case 'nasal': x.fillStyle = helmCol; x.beginPath(); x.arc(0, -0.6, 4.1, 3.0, 6.42); x.fill(); x.fillRect(1.5, -1.2, 1.1, 3.8); x.fillStyle = 'rgba(255,255,255,0.3)'; x.fillRect(-2.6, -3.9, 1.3, 2.2); break;
+    case 'great': rrect(x, -4.2, -4.7, 8.4, 8.7, 2.1, helmCol); x.fillStyle = '#1e2227'; x.fillRect(-0.4, -1.8, 4.3, 1.2); x.fillStyle = 'rgba(255,255,255,0.32)'; x.fillRect(-3.1, -3.6, 1.4, 5.6); x.fillStyle = 'rgba(0,0,0,0.25)'; x.fillRect(1.2, -0.2, 0.8, 3.6); break;
+    case 'horned': x.fillStyle = rank > 0 ? rc : '#80868d'; x.beginPath(); x.arc(0, -0.6, 4.1, 3.14, 6.28); x.fill(); x.strokeStyle = '#ece5d2'; x.lineWidth = 1.6; x.beginPath(); x.moveTo(-3.6, -2.2); x.quadraticCurveTo(-7.4, -3.4, -6.2, -7.4); x.stroke(); x.beginPath(); x.moveTo(3.6, -2.2); x.quadraticCurveTo(7.4, -3.4, 6.2, -7.4); x.stroke(); line(x, -1.6, 2.2, 2.6, 3.6, '#8a5a34', 2.2); break;
+  }
+  if (rank > 0 && (L.helm === 'none' || L.helm === 'hood' || L.helm === 'hat')) { x.strokeStyle = rc; x.lineWidth = 1.3; x.beginPath(); x.arc(0, -0.2, 4, 3.5, 5.9); x.stroke(); }
+  // plume and crest
+  if (rank === 3 || type === 'royalKnight') {
+    x.fillStyle = rank === 3 ? '#fff3b0' : color; x.beginPath(); x.moveTo(-1, -4.2); x.quadraticCurveTo(-6, -12.5, 2.8, -10.5); x.quadraticCurveTo(-0.4, -8.6, 1.1, -4.2); x.closePath(); x.fill();
+    if (rank === 3) circ(x, -0.6, -9, 1.3, color);
+  } else if (rank === 2 && !['hood', 'none', 'hat'].includes(L.helm)) line(x, 0, -4.4, 0, -7.8, color, 1.8);
+}
+
+/** A rider and his horse. */
+function drawRider(x: Ctx, type: string, color: string, rank: number, strip: string, f: number, tool: string) {
+  const L = LOOKS[type];
+  const rc = rank > 0 ? RANK_COLORS[rank] : '';
+  const H: HorsePose = { t: -1, pitch: 0, fold: 0, lie: false, breath: 0 };
+  if (strip === 'base') { if (f >= WALK0) { H.t = ((f - WALK0) / WALKN) * TAU; H.pitch = Math.sin(H.t + 0.6) * 0.05; } else H.breath = f === 1 ? 1 : 0; }
+  else if (strip === 'attack') H.pitch = [0, -0.05, 0.04, 0.03, 0][f];
+  else if (strip === 'death') { H.pitch = [-0.14, 0.16, 0.05, 0, 0][f]; H.fold = [0, 0.55, 1, 0, 0][f]; H.lie = f >= 3; }
+  const P = poseFor(L, weaponOf(L, tool), strip, f, true);
+  const [sx, sy] = drawHorse(x, L.mount!, color, rank, rc, H);
+  x.save();
+  if (strip === 'death' && f >= 3) { x.translate(4, 5); } // thrown clear, lying in front of the horse
+  else if (strip === 'death' && f === 2) { x.translate(sx - 3, sy + 6); P.seat = false; P.noWeapon = true; P.rot = -1.0; P.drop = 2; P.ra = 0.5; P.rk = 0.9; P.la = 0.3; P.lk = 0.6; }
+  else { x.translate(sx, sy); if (strip === 'death' && f === 1) x.rotate(0.22); }
+  drawMan(x, type, color, rank, P, tool);
+  x.restore();
+}
+
+function drawSiege(x: Ctx, type: string, color: string, rank: number, strip: string, f: number) {
   const wood = '#7d5935', dk = '#4f371f', lt = '#9a7446';
   const rc = rank > 0 ? RANK_COLORS[rank] : '';
-  const pose = poseOf(frame), act = pose.act, down = frame === 8;
-  const roll = frame >= 1 && frame <= 4 ? frame * 0.5 : 0;
-  const wheel = (wx: number) => { circ(x, wx, -3.8, 3.9, dk); circ(x, wx, -3.8, 2.6, lt); circ(x, wx, -3.8, 1, dk); for (let i = 0; i < 4; i++) line(x, wx, -3.8, wx + Math.cos(roll + i * 1.57) * 3.4, -3.8 + Math.sin(roll + i * 1.57) * 3.4, dk, 0.8); };
-  if (down) { x.rotate(0.22); x.globalAlpha = 0.9; }
+  const atk = strip === 'attack' ? f : -1, dying = strip === 'death' ? f : -1;
+  const roll = strip === 'base' && f >= WALK0 ? ((f - WALK0) / WALKN) * (Math.PI / 2) : 0;
+  const bounce = strip === 'base' && f >= WALK0 ? ((f - WALK0) % 2 ? -0.4 : 0) : atk === 2 ? -0.7 : 0;
+  const wheel = (wx: number, gone = false) => {
+    if (gone) { ell(x, wx + 3, -1.2, 4.2, 1.4, dk); ell(x, wx + 3, -1.4, 2.8, 0.9, lt); return; }
+    circ(x, wx, -3.8, 3.9, dk); circ(x, wx, -3.8, 2.6, lt); circ(x, wx, -3.8, 1, dk);
+    for (let i = 0; i < 4; i++) line(x, wx, -3.8, wx + Math.cos(roll + i * 1.57) * 3.4, -3.8 + Math.sin(roll + i * 1.57) * 3.4, dk, 0.8);
+  };
+  x.save();
+  x.translate(0, bounce);
+  if (dying >= 0) { x.translate(-10, 0); x.rotate([0.04, 0.1, 0.18, 0.22, 0.22][dying]); x.translate(10, [0, 0, 0.5, 1.8, 2][dying]); }
   if (type === 'ram') {
-    const push = act === 2 ? 5 : act === 1 ? -3 : 0;
+    const push = atk >= 0 ? [0, -4, 6, 4, 1][atk] : 0;
     line(x, -10 + push, -8.5, 17 + push, -8.5, dk, 3.6); // the ram itself
     circ(x, 18 + push, -8.5, 2.8, rank > 0 ? rc : '#8d9299');
-    poly(x, [-14, -4, -11, -19, 11, -19, 14, -4], wood); // sloped frame
-    poly(x, [-12.2, -10, -11, -19, 11, -19, 12.2, -10], color); // hide roof in the faction colour
-    x.strokeStyle = shade(color, -0.3); x.lineWidth = 0.8; for (let i = -8; i <= 8; i += 4) { x.beginPath(); x.moveTo(i, -19); x.lineTo(i * 1.1, -10); x.stroke(); }
-    x.fillStyle = rank > 0 ? rc : dk; x.fillRect(-12.6, -10.6, 25.2, 1.5);
-    line(x, -11, -19, 11, -19, lt, 1.4);
-    wheel(-9); wheel(9);
+    if (dying < 3) {
+      poly(x, [-14, -4, -11, -19, 11, -19, 14, -4], wood); // sloped frame
+      poly(x, [-12.2, -10, -11, -19, 11, -19, 12.2, -10], color); // hide roof in the faction colour
+      x.strokeStyle = shade(color, -0.3); x.lineWidth = 0.8; for (let i = -8; i <= 8; i += 4) { x.beginPath(); x.moveTo(i, -19); x.lineTo(i * 1.1, -10); x.stroke(); }
+      x.fillStyle = rank > 0 ? rc : dk; x.fillRect(-12.6, -10.6, 25.2, 1.5);
+      line(x, -11, -19, 11, -19, lt, 1.4);
+    } else {
+      // the frame has collapsed: a heap of timber under the torn hide
+      poly(x, [-15, -3, -9, -12, 6, -13, 15, -3], wood); poly(x, [-12, -7, -6, -13, 8, -12, 12, -6], color);
+      line(x, -13, -10, 9, -15, lt, 1.4); line(x, -6, -14, 13, -8, dk, 1.4);
+    }
+    wheel(-9); wheel(9, dying >= 2);
   } else {
     rrect(x, -14, -8, 28, 5.4, 1.4, wood);
     x.fillStyle = color; x.fillRect(-14, -8, 28, 1.7);
-    line(x, -7, -8, -1, -21, dk, 2.3); line(x, 6, -8, -1, -21, dk, 2.3); line(x, -9, -13, 8, -13, dk, 1.4);
-    // throwing arm: cocked back when idle, whipped forward at the release
-    const a = act === 2 ? -0.75 : act === 3 ? -0.35 : act === 1 ? 2.75 : 2.6;
-    const ex = -1 + Math.cos(a) * 15, ey = -21 - Math.sin(a) * 11;
-    line(x, -1 - Math.cos(a) * 5, -21 + Math.sin(a) * 4, ex, ey, lt, 2.2);
-    rrect(x, -1 - Math.cos(a) * 5 - 2.2, -21 + Math.sin(a) * 4 - 1, 4.4, 4.4, 1, '#55514c'); // counterweight
-    if (act !== 2 && act !== 3) circ(x, ex, ey - 1.6, 2.3, '#6a6660');
+    if (dying < 3) { line(x, -7, -8, -1, -21, dk, 2.3); line(x, 6, -8, -1, -21, dk, 2.3); line(x, -9, -13, 8, -13, dk, 1.4); }
+    else { line(x, -7, -8, 3, -16, dk, 2.3); line(x, 6, -8, 12, -11, dk, 2.3); }
+    // throwing arm: cocked back with a stone, whipped forward at the release, swung back empty
+    const a = atk >= 0 ? [2.6, 2.85, 1.35, 0.95, 2.1][atk] : dying >= 3 ? 3.0 : 2.6;
+    const px = dying >= 3 ? 3 : -1, py = dying >= 3 ? -16 : -21;
+    const ex = px + Math.cos(a) * 15, ey = py - Math.sin(a) * 11;
+    line(x, px - Math.cos(a) * 5, py + Math.sin(a) * 4, ex, ey, lt, 2.2);
+    rrect(x, px - Math.cos(a) * 5 - 2.2, py + Math.sin(a) * 4 - 1, 4.4, 4.4, 1, '#55514c'); // counterweight
+    if (atk < 2 && dying < 0) circ(x, ex, ey - 1.6, 2.3, '#6a6660');
     if (rank > 0) { x.fillStyle = rc; x.fillRect(-14, -4.2, 28, 1.4); }
-    wheel(-9.5); wheel(9.5);
+    wheel(-9.5); wheel(9.5, dying >= 2);
   }
+  x.restore();
+  if (dying >= 3) { x.globalCompositeOperation = 'source-atop'; x.fillStyle = 'rgba(30,20,12,0.35)'; x.fillRect(-40, -40, 80, 60); x.globalCompositeOperation = 'source-over'; }
 }
 
-function drawAnimal(x: Ctx, type: string, frame: number) {
-  const pose = poseOf(frame), s = pose.leg * 1.8, down = frame === 8;
-  if (down) x.translate(0, 5);
+function drawAnimal(x: Ctx, type: string, strip: string, f: number) {
+  const walking = strip === 'base' && f >= WALK0, t = walking ? ((f - WALK0) / WALKN) * TAU : 0;
+  const lunge = strip === 'attack' ? [0, -1.5, 2.6, 1.6, 0.5][f] : 0;
+  const dying = strip === 'death' ? f : -1;
+  x.save();
+  if (dying >= 0) { x.translate([0, 1, 3, 4, 4][dying], [0, 0.5, 1.5, 2.5, 2.5][dying]); x.rotate([0.1, 0.35, 0.9, 1.45, 1.5][dying] * -0.35); }
+  x.translate(lunge, walking ? -Math.abs(Math.sin(t)) * 0.6 : 0);
+  // four legs in a walking sequence: hind, fore, hind, fore
+  const legs = (pts: [number, number][], top: number, col: string, w: number) => { for (const [lx, off] of pts) { const sw = walking ? Math.sin(t + off * TAU) * 1.9 : 0; line(x, lx, top, lx + sw, dying >= 3 ? top + 3 : -0.2, col, w); } };
   if (type === 'deer') {
     const c = '#b3804d', d = '#84593a';
-    if (!down) for (const [lx, sw] of [[-5, -s], [-3, s], [4, s], [6, -s]] as [number, number][]) line(x, lx, -7, lx + sw, 0, d, 1.35);
+    legs([[-5, 0], [-3, 0.5], [4, 0.25], [6, 0.75]], -7, d, 1.35);
     ell(x, 0.5, -9.6, 7.6, 3.9, c); ell(x, -1, -8.4, 5, 2, '#d3a877');
-    poly(x, [5, -10.5, 8.2, -18.5, 11.8, -17.6, 11.2, -14.4, 8.8, -13.6, 7.8, -8], c);
-    circ(x, 10.6, -16.6, 0.6, '#16110d');
-    line(x, 8.6, -18.6, 7, -23, '#ece2c8', 1); line(x, 7.6, -21, 5.6, -22.4, '#ece2c8', 0.9); line(x, 9.8, -18.4, 11.4, -22.8, '#ece2c8', 1); line(x, 10.8, -21, 12.8, -21.8, '#ece2c8', 0.9);
+    const graze = strip === 'base' && f === 1 ? 4 : 0;
+    poly(x, [5, -10.5, 8.2, -18.5 + graze, 11.8, -17.6 + graze, 11.2, -14.4 + graze, 8.8, -13.6 + graze, 7.8, -8], c);
+    circ(x, 10.6, -16.6 + graze, 0.6, '#16110d');
+    line(x, 8.6, -18.6 + graze, 7, -23 + graze, '#ece2c8', 1); line(x, 7.6, -21 + graze, 5.6, -22.4 + graze, '#ece2c8', 0.9); line(x, 9.8, -18.4 + graze, 11.4, -22.8 + graze, '#ece2c8', 1); line(x, 10.8, -21 + graze, 12.8, -21.8 + graze, '#ece2c8', 0.9);
     circ(x, -7, -10.8, 1.5, '#f3ead8');
   } else {
     const c = '#4c3d36', d = '#2c2320';
-    if (!down) for (const [lx, sw] of [[-6, -s], [-3, s], [4, s], [7, -s]] as [number, number][]) line(x, lx, -5, lx + sw, 0, d, 1.9);
+    legs([[-6, 0], [-3, 0.5], [4, 0.25], [7, 0.75]], -5, d, 1.9);
     ell(x, 0, -8, 9.8, 5.4, c); ell(x, 9, -7.4, 4.4, 3.7, c, 0.2);
     poly(x, [-7, -12.4, 0, -15.2, 8, -12], d);
     line(x, 11.6, -6, 13.8, -8.2, '#f1ead9', 1.4); circ(x, 10.2, -8.4, 0.6, '#f3d9c9');
     line(x, -9.6, -9, -11.6, -11.4, d, 1.1);
   }
+  x.restore();
 }
 
-function drawUnitFrame(x: Ctx, type: string, color: string, rank: number, frame: number, tool: string) {
+function drawUnitFrame(x: Ctx, type: string, color: string, rank: number, strip: string, f: number, tool: string) {
   const cls = UNITS[type]?.cls;
-  if (cls === 'animal') drawAnimal(x, type, frame);
-  else if (cls === 'siege') drawSiege(x, type, color, rank, frame);
-  else drawMan(x, type, color, rank, frame, tool);
+  if (cls === 'animal') drawAnimal(x, type, strip, f);
+  else if (cls === 'siege') drawSiege(x, type, color, rank, strip, f);
+  else if (LOOKS[type]?.mount) drawRider(x, type, color, rank, strip, f, tool);
+  else { const L = LOOKS[type] ?? LOOKS.militia; drawMan(x, type, color, rank, poseFor(L, weaponOf(L, tool), strip, f, false), tool); }
 }
 
-/** All frames of one unit look. Row 0 faces right, row 1 faces left. */
-export function unitAtlas(type: string, color: string, rank: number, tool = '', glow = true): HTMLCanvasElement {
-  const key = `ua|${type}|${color}|${rank}|${tool}|${glow && rank === 3}`;
+/**
+ * One strip of a unit's frames, facing right (mirror it for left). Built on first use.
+ * strip: 'base' | 'attack' | 'death' | a work strip ('w:chop' …). tool: what a villager holds.
+ */
+export function unitStrip(type: string, color: string, rank: number, strip: string, tool = '', glow = true): HTMLCanvasElement {
+  const key = `us|${type}|${color}|${rank}|${strip}|${tool}|${glow && rank === 3}`;
   let c = cache.get(key);
   if (c) return c;
-  const [cv, x] = canvas(UCELL * UFRAMES, UCELL * 2);
-  for (let face = 0; face < 2; face++) for (let f = 0; f < UFRAMES; f++) {
+  const G = unitGeom(type), n = STRIP_FRAMES[strip] ?? 1;
+  const tl = strip.startsWith('w:') ? WORK[strip].tool : tool;
+  const [cv, x] = canvas(G.w * n, G.h);
+  for (let f = 0; f < n; f++) {
     x.save();
-    x.beginPath(); x.rect(f * UCELL, face * UCELL, UCELL, UCELL); x.clip();
-    x.translate(f * UCELL + UFEET.x, face * UCELL + UFEET.y);
-    if (face === 1) x.scale(-1, 1);
-    drawUnitFrame(x, type, color, rank, f, tool);
+    x.beginPath(); x.rect(f * G.w, 0, G.w, G.h); x.clip();
+    x.translate(f * G.w + G.fx, G.fy);
+    drawUnitFrame(x, type, color, rank, strip, f, tl);
     x.restore();
   }
-  // a dark outline around every frame, so a soldier stands out from whatever is behind him
-  const outlined = (src: HTMLCanvasElement) => {
-    const [sil, sx] = canvas(UCELL * UFRAMES, UCELL * 2);
-    sx.setTransform(1, 0, 0, 1, 0, 0);
-    sx.drawImage(src, 0, 0);
-    sx.globalCompositeOperation = 'source-in'; sx.fillStyle = '#17110b'; sx.fillRect(0, 0, sil.width, sil.height);
-    const [o, ox] = canvas(UCELL * UFRAMES, UCELL * 2);
-    ox.setTransform(1, 0, 0, 1, 0, 0);
-    ox.globalAlpha = 0.6;
-    // cell by cell, so the outline of one frame never leaks into the next
-    const cell = UCELL * S;
-    for (let face = 0; face < 2; face++) for (let f = 0; f < UFRAMES; f++) {
-      ox.save(); ox.beginPath(); ox.rect(f * cell, face * cell, cell, cell); ox.clip();
-      for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1]]) ox.drawImage(sil, f * cell, face * cell, cell, cell, f * cell + dx, face * cell + dy, cell, cell);
-      ox.restore();
-    }
-    ox.globalAlpha = 1; ox.drawImage(src, 0, 0);
-    return o;
-  };
-  c = UNITS[type]?.cls === 'animal' ? cv : outlined(cv);
+  c = UNITS[type]?.cls === 'animal' ? cv : outline(cv, G, n);
   if (rank === 3 && glow) {
     // a soft golden halo makes Gold veterans unmistakable in a crowd
     const base = c;
-    const [g, gx] = canvas(UCELL * UFRAMES, UCELL * 2);
+    const [g, gx] = canvas(G.w * n, G.h);
     gx.setTransform(1, 0, 0, 1, 0, 0);
     gx.shadowColor = 'rgba(255,208,64,0.95)'; gx.shadowBlur = 4 * S;
     gx.drawImage(base, 0, 0);
@@ -405,7 +702,32 @@ export function unitAtlas(type: string, color: string, rank: number, tool = '', 
     c = g;
   }
   cache.set(key, c);
+  stripBytes += c.width * c.height * 4;
   return c;
+}
+let stripBytes = 0;
+/** Bytes held by unit strips built so far (for the developer panel and the playtest). */
+export function unitStripBytes(): number { return stripBytes; }
+
+/**
+ * A thin dark edge so a soldier stands out from the ground: firmer on the shaded lower right,
+ * faint on the lit upper left, instead of an even sticker outline.
+ */
+function outline(src: HTMLCanvasElement, G: UnitGeom, n: number): HTMLCanvasElement {
+  const [sil, sx] = canvas(G.w * n, G.h);
+  sx.setTransform(1, 0, 0, 1, 0, 0);
+  sx.drawImage(src, 0, 0);
+  sx.globalCompositeOperation = 'source-in'; sx.fillStyle = '#17110b'; sx.fillRect(0, 0, sil.width, sil.height);
+  const [o, ox] = canvas(G.w * n, G.h);
+  ox.setTransform(1, 0, 0, 1, 0, 0);
+  const cw = G.w * S, ch = G.h * S;
+  for (let f = 0; f < n; f++) {
+    ox.save(); ox.beginPath(); ox.rect(f * cw, 0, cw, ch); ox.clip();
+    for (const [dx, dy, a] of [[1, 0, 0.5], [0, 1, 0.55], [1, 1, 0.4], [-1, 0, 0.26], [0, -1, 0.22]]) { ox.globalAlpha = a; ox.drawImage(sil, f * cw, 0, cw, ch, f * cw + dx, dy, cw, ch); }
+    ox.restore();
+  }
+  ox.globalAlpha = 1; ox.drawImage(src, 0, 0);
+  return o;
 }
 
 /** A standing, right-facing picture of a unit for the HUD. */
@@ -414,10 +736,11 @@ export function unitPortrait(type: string, color: string, rank: number): HTMLCan
   let c = cache.get(key);
   if (c) return c;
   const [cv, x] = canvas(40, 40);
-  const mounted = !!LOOKS[type]?.mount, wide = mounted || UNITS[type]?.cls === 'siege' || UNITS[type]?.cls === 'animal';
-  x.translate(wide ? 19 : 18, wide ? 34 : 37);
-  if (!wide) x.scale(1.14, 1.14); else x.scale(0.95, 0.95);
-  drawUnitFrame(x, type, color, rank, 0, '');
+  const cls = UNITS[type]?.cls, mounted = !!LOOKS[type]?.mount;
+  if (mounted) { x.translate(17, 38.5); x.scale(0.72, 0.72); }
+  else if (cls === 'siege' || cls === 'animal') { x.translate(19, 33); x.scale(0.95, 0.95); }
+  else { const k = LOOKS[type]?.big ? 0.9 : 1.04; x.translate(18, 38.5); x.scale(k, k); }
+  drawUnitFrame(x, type, color, rank, 'base', 0, '');
   c = cv;
   cache.set(key, c);
   return c;

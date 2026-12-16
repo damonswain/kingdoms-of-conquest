@@ -6,16 +6,19 @@
 //    with the wind. Zoomed out they are baked into the far terrain chunks.
 //  * Units come from sprite atlases; only what is on screen is drawn.
 import type { Game } from '../core/game';
-import { W, H, N, type Unit, type Building, type GEvent } from '../core/types';
+import { W, H, N, TICK, type Unit, type Building, type GEvent, type Projectile } from '../core/types';
 import { T_DIRT, T_WATER, T_SHALLOW, T_MOUNTAIN, T_BRIDGE, T_SAND, T_GRASS } from '../maps/terrain';
 import { UNITS, unitRadius } from '../config/units';
 import { BUILDINGS } from '../config/buildings';
 import { RANK_COLORS, RANK_NAMES } from '../config/veterans';
 import { unitStats, buildingMaxHp } from '../entities/stats';
-import { unitAtlas, buildingSprite, buildingShadow, buildingMeta, constructionSprite, nodeSprite, treeSprite, groundPlant, carrySprite, shadowBlob, shade, UCELL, UFEET, BTOP, SHADOW_PAD, TREE_W, TREE_H, TREE_FOOT } from './sprites';
+import { unitStrip, unitGeom, workFrame, windupTime, WALK0, WALKN, buildingSprite, buildingShadow, buildingMeta, constructionSprite, nodeSprite, treeSprite, groundPlant, carrySprite, shadowBlob, shade, BTOP, SHADOW_PAD, TREE_W, TREE_H, TREE_FOOT } from './sprites';
 import { hash2 } from '../core/rng';
 
 export const TILE = 32;
+/** Which work strip a villager's tool plays, and its moment of impact (the frame the simple setting shows). */
+const WORK_STRIP: Record<string, string> = { hatchet: 'w:chop', pick: 'w:mine', hoe: 'w:hoe', hammer: 'w:build', basket: 'w:pick' };
+const WORK_HIT: Record<string, number> = { 'w:chop': 2, 'w:mine': 2, 'w:hoe': 1, 'w:build': 1, 'w:pick': 1 };
 const CH = 16; // tiles per chunk
 const CHN = W / CH;
 const BP = 16; // pixels per tile of the shaded terrain base
@@ -41,8 +44,8 @@ export interface DrawOpts {
   animate: boolean;
 }
 
-interface Fx { kind: string; x: number; y: number; t: number; rank?: number; utype?: string; color?: string; face?: number }
-interface Particle { x: number; y: number; z: number; vx: number; vy: number; vz: number; life: number; max: number; color: string; size: number; grav: number }
+interface Fx { kind: string; x: number; y: number; t: number; rank?: number; utype?: string; color?: string; face?: number; a?: number }
+interface Particle { x: number; y: number; z: number; vx: number; vy: number; vz: number; life: number; max: number; color: string; size: number; grav: number; puff?: boolean }
 interface Chunk { c: HTMLCanvasElement; used: number; sig: number }
 
 // ------------------------------------------------------------------ tileable value noise
@@ -84,6 +87,9 @@ export class Renderer {
   private fogB = new Float32Array(N);
   private fx: Fx[] = [];
   private parts: Particle[] = [];
+  /** Arrows in flight last frame, so one that lands can leave a shaft stuck in the ground. */
+  private flying = new Map<Projectile, { gen: number; x: number; y: number; a: number }>();
+  private flyGen = 0;
   private frame = 0;
   private lastT = 0;
   private fresh = true;
@@ -112,7 +118,7 @@ export class Renderer {
     this.gfx = { shadows: u.shadows, envAnim: u.envAnim, particles: u.particles, terrainDetail: u.terrainDetail, unitAnim: u.unitAnim, fogSmooth: u.fogSmooth, vetFx: u.vetFx };
   }
   setView(vw: number, vh: number, dpr: number) { this.vw = vw; this.vh = vh; this.dpr = dpr; }
-  reset() { this.near.clear(); this.far.clear(); this.farDirty.clear(); this.bsig.fill(0); this.bsigAt = -1; this.fogVer = -1; this.fx = []; this.parts = []; this.alerts = []; this.miniBaseAt = -1e9; this.fresh = true; }
+  reset() { this.near.clear(); this.far.clear(); this.farDirty.clear(); this.bsig.fill(0); this.bsigAt = -1; this.fogVer = -1; this.fx = []; this.parts = []; this.flying.clear(); this.alerts = []; this.miniBaseAt = -1e9; this.fresh = true; }
 
   addEvent(e: GEvent, now: number, g?: Game) {
     if (e.t === 'fx') {
@@ -487,6 +493,22 @@ export class Renderer {
         if (kd > 1 && exp[i]) ctx.drawImage(groundPlant(kd, gfx.shadows), sx(tx), sy(ty), ts, ts);
       }
     }
+    // arrows stuck in the ground where they landed
+    for (let i = this.fx.length - 1; i >= 0; i--) {
+      const e = this.fx[i];
+      if (e.kind !== 'stuck') continue;
+      const age = now - e.t;
+      if (age > 1.6) { this.fx.splice(i, 1); continue; }
+      if (e.x < vx0 - 1 || e.x > vx1 + 1 || e.y < vy0 - 1 || e.y > vy1 + 1 || !vis[(e.y | 0) * W + (e.x | 0)]) continue;
+      const gx = sx(e.x), gy = sy(e.y), c = Math.cos(e.a ?? 0), len = ts * 0.3;
+      const ex = gx - c * len * 0.75, ey = gy - len * 0.62; // the shaft leans back the way it came
+      ctx.globalAlpha = Math.min(1, (1.6 - age) * 2.5);
+      ctx.strokeStyle = e.rank === 1 ? '#4a3826' : '#cdbb94'; ctx.lineWidth = Math.max(1, ts * 0.04);
+      ctx.beginPath(); ctx.moveTo(gx, gy); ctx.lineTo(ex, ey); ctx.stroke();
+      ctx.strokeStyle = '#f3ead8'; ctx.lineWidth = Math.max(1, ts * 0.06);
+      ctx.beginPath(); ctx.moveTo(ex + (gx - ex) * 0.22, ey + (gy - ey) * 0.22); ctx.lineTo(ex, ey); ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
     // the fallen
     for (let i = this.fx.length - 1; i >= 0; i--) {
       const e = this.fx[i];
@@ -494,11 +516,12 @@ export class Renderer {
       const age = now - e.t;
       if (age > 6) { this.fx.splice(i, 1); continue; }
       if (!e.utype || UNITS[e.utype].cls === 'animal' || e.x < vx0 - 2 || e.x > vx1 + 2 || e.y < vy0 - 2 || e.y > vy1 + 2 || !vis[(e.y | 0) * W + (e.x | 0)]) continue;
-      const x = sx(e.x), y = sy(e.y);
+      const x = sx(e.x), y = sy(e.y), left = e.face !== undefined && e.face < 0;
       ctx.globalAlpha = Math.min(1, (6 - age) / 2.5);
-      if (UNITS[e.utype].cls !== 'siege') { ctx.fillStyle = 'rgba(110,24,24,0.55)'; ctx.beginPath(); ctx.ellipse(x, y, ts * Math.min(0.42, 0.18 + age * 0.3), ts * 0.14, 0, 0, 6.3); ctx.fill(); }
-      const cell = UCELL * SS, size = UCELL * k;
-      ctx.drawImage(unitAtlas(e.utype, e.color ?? '#888888', e.rank ?? 0, '', false), 8 * cell, (e.face !== undefined && e.face < 0 ? 1 : 0) * cell, cell, cell, x - UFEET.x * k, y - UFEET.y * k, size, size);
+      // a short fall (hit, knees go, topple, hit the ground), then he lies still and fades
+      const df = gfx.unitAnim === 0 ? 4 : age < 0.09 ? 0 : age < 0.2 ? 1 : age < 0.32 ? 2 : age < 0.44 ? 3 : 4;
+      if (UNITS[e.utype].cls !== 'siege' && age > 0.3) { const bx = x + (left ? 1 : -1) * ts * 0.12; ctx.fillStyle = 'rgba(110,24,24,0.5)'; ctx.beginPath(); ctx.ellipse(bx, y, ts * Math.min(0.42, 0.12 + (age - 0.3) * 0.3), ts * 0.13, 0, 0, 6.3); ctx.fill(); }
+      this.blitUnit(unitStrip(e.utype, e.color ?? '#888888', e.rank ?? 0, 'death', '', false), e.utype, df, x, y, k, left);
       ctx.globalAlpha = 1;
     }
 
@@ -553,7 +576,22 @@ export class Renderer {
     }
     flush(1e9);
 
-    // projectiles
+    // projectiles; an arrow that was in flight last frame and is gone now has landed
+    const gen = ++this.flyGen;
+    if (gfx.particles) {
+      for (const p of s.projectiles) {
+        if (p.kind === 'rock') continue;
+        const f = this.flying.get(p);
+        if (f) { f.gen = gen; f.x = p.tx; f.y = p.ty; f.a = Math.atan2(p.ty - p.y, p.tx - p.x); } else this.flying.set(p, { gen, x: p.tx, y: p.ty, a: Math.atan2(p.ty - p.y, p.tx - p.x) });
+      }
+      for (const [p, f] of this.flying) {
+        if (f.gen === gen) continue;
+        this.flying.delete(p);
+        // it lands at the target's feet: scatter it a little so the shafts do not hide under him
+        const j = (p.srcId * 7 + Math.round(f.x * 13)) % 11;
+        if (this.fx.length < 380) this.fx.push({ kind: 'stuck', x: f.x + (j - 5) * 0.05 - Math.cos(f.a) * 0.25, y: f.y + 0.18 + (j % 3) * 0.06, t: now, a: f.a, rank: p.kind === 'bolt' ? 1 : 0 });
+      }
+    } else if (this.flying.size) this.flying.clear();
     for (const p of s.projectiles) {
       const x = p.px + (p.x - p.px) * alpha, y = p.py + (p.y - p.py) * alpha;
       if (x < vx0 || x > vx1 || y < vy0 || y > vy1 || !vis[(y | 0) * W + (x | 0)]) continue;
@@ -582,7 +620,8 @@ export class Renderer {
         ctx.globalAlpha = Math.min(1, (1 - p.life / p.max) * 1.6);
         ctx.fillStyle = p.color;
         const r = Math.max(1, p.size * ts);
-        ctx.fillRect(sx(p.x) - r / 2, sy(p.y - p.z) - r / 2, r, r);
+        if (p.puff) { ctx.beginPath(); ctx.arc(sx(p.x), sy(p.y - p.z), r * (0.6 + p.life / p.max), 0, 6.3); ctx.fill(); } // soft dust that spreads as it fades
+        else ctx.fillRect(sx(p.x) - r / 2, sy(p.y - p.z) - r / 2, r, r);
       }
       ctx.globalAlpha = 1;
     }
@@ -590,7 +629,7 @@ export class Renderer {
     // effects
     for (let i = this.fx.length - 1; i >= 0; i--) {
       const e = this.fx[i], age = now - e.t;
-      if (e.kind === 'death') continue;
+      if (e.kind === 'death' || e.kind === 'stuck') continue;
       const life = e.kind === 'promo' ? 2.2 : 0.9;
       if (age > life) { this.fx.splice(i, 1); continue; }
       if (e.x < vx0 - 2 || e.x > vx1 + 2 || e.y < vy0 - 2 || e.y > vy1 + 2 || !vis[(e.y | 0) * W + (e.x | 0)]) continue;
@@ -763,6 +802,17 @@ export class Renderer {
   }
 
   // ------------------------------------------------------------------ units
+  /** One unit frame from its strip; strips face right and are mirrored here for units facing left. */
+  private blitUnit(img: HTMLCanvasElement, type: string, frame: number, x: number, y: number, k: number, left: boolean) {
+    const ctx = this.ctx, G = unitGeom(type), cw = G.w * SS, ch = G.h * SS;
+    if (!left) { ctx.drawImage(img, frame * cw, 0, cw, ch, x - G.fx * k, y - G.fy * k, G.w * k, G.h * k); return; }
+    // mirror about the unit's own x; the world is drawn under a plain (dpr, 0, 0, dpr, 0, 0) transform
+    const d = this.dpr;
+    ctx.setTransform(-d, 0, 0, d, 2 * x * d, 0);
+    ctx.drawImage(img, frame * cw, 0, cw, ch, x - G.fx * k, y - G.fy * k, G.w * k, G.h * k);
+    ctx.setTransform(d, 0, 0, d, 0, 0);
+  }
+
   private drawUnit(g: Game, u: Unit, yy: number, o: DrawOpts, sx: (x: number) => number, sy: (y: number) => number, ts: number, alpha: number, now: number, colors: string[]) {
     const ctx = this.ctx, gfx = this.gfx, k = ts / TILE;
     const cfg = UNITS[u.type];
@@ -781,7 +831,7 @@ export class Renderer {
       if (cfg.military) ctx.fillRect(x - ts * 0.3, y - ts * 0.6, ts * 0.6, ts * 0.6); else { ctx.beginPath(); ctx.arc(x, y - ts * 0.3, ts * 0.26, 0, 6.3); ctx.fill(); }
       if (u.rank > 0) { ctx.strokeStyle = RANK_COLORS[u.rank]; ctx.lineWidth = 2; ctx.strokeRect(x - ts * 0.3 - 1, y - ts * 0.6 - 1, ts * 0.6 + 2, ts * 0.6 + 2); }
     } else {
-      // ---- choose the animation frame ----
+      // ---- choose the strip and frame ----
       let tool = '';
       const working = !!ord && ((ord.t === 'gather' && (ord.phase === 1 || ord.phase === 3)) || ord.t === 'build' || ord.t === 'repair' || ord.t === 'plant');
       if (u.type === 'villager' && ord) {
@@ -792,18 +842,34 @@ export class Renderer {
         if (ord.t === 'gather' && ord.phase === 2) tool = '';
         if (ord.t === 'gather' && ord.phase === 3) tool = 'hatchet'; // cutting a way out of regrown forest
       }
-      let frame = 0;
       const full = gfx.unitAnim > 0;
-      if (u.anim > 0) { const p = 1 - u.anim / 0.35; frame = !full ? 6 : p < 0.55 ? 6 : 7; }
-      else if (working) { const c = Math.floor(now * 3.2 + u.id * 0.7) & 3; frame = full ? [5, 6, 7, 6][c] : c & 1 ? 6 : 0; }
-      else if (u.moving) { const sp = cfg.cls === 'cavalry' ? 11 : cfg.cls === 'siege' ? 5 : 8; frame = full ? 1 + (Math.floor(now * sp + u.id) & 3) : 1 + ((Math.floor(now * sp * 0.5 + u.id) & 1) << 1); }
-      else if (full && cfg.attack > 0 && u.cd > 0 && u.cd < 0.28 && (u.target || ord?.t === 'attack')) frame = 5;
-      else if (full && cfg.cls !== 'animal' && cfg.cls !== 'siege' && (Math.floor(now * 1.3 + u.id * 0.37) & 1)) frame = 9; // standing easy: a slow breath
-      const atlas = unitAtlas(u.type, color, u.rank, tool, gfx.vetFx);
-      const cell = UCELL * SS, size = UCELL * k;
+      // timers move in 0.1 s ticks; interpolate them so a swing is smooth between ticks
+      const anim = u.anim - alpha * TICK, cd = u.cd - alpha * TICK;
+      let strip = 'base', frame = 0;
+      const work = working && u.type === 'villager' ? WORK_STRIP[tool] : undefined;
+      if (anim > 0) { const p = 1 - anim / 0.35; strip = 'attack'; frame = !full || p < 0.3 ? 2 : p < 0.65 ? 3 : 4; }
+      else if (work) {
+        strip = work;
+        const t = now + u.id * 0.37;
+        frame = full ? workFrame(work, t) : (Math.floor(t * 1.6) & 1) * WORK_HIT[work];
+      } else if (u.moving) {
+        // one stride (eight frames) covers a fixed distance, so feet do not skate
+        const cyc = cfg.cls === 'siege' ? 1.6 : cfg.speed / (cfg.cls === 'cavalry' ? 1.9 : cfg.cls === 'animal' ? 1.1 : 0.85);
+        const ph = now * cyc + u.id * 0.618;
+        frame = full ? WALK0 + (Math.floor(ph * WALKN) % WALKN) : WALK0 + (Math.floor(ph * 2) & 1) * (WALKN / 2);
+      } else if (cfg.attack > 0 && cfg.cls !== 'animal' && (u.target || ord?.t === 'attack') && !(u.type === 'villager' && !tool)) {
+        // squared up to the enemy: guard, and wind up just before the blow lands
+        if (full) { strip = 'attack'; frame = cd > 0 && cd < windupTime(u.type) ? 1 : 0; }
+      } else if (full && cfg.cls !== 'animal' && cfg.cls !== 'siege' && (Math.floor(now * 1.3 + u.id * 0.37) & 1)) frame = 1; // standing easy: a slow breath
+      const img = unitStrip(u.type, color, u.rank, strip, tool, gfx.vetFx);
       // what the villager carries home
       if (u.carry >= 1 && u.carryKind && ord?.t === 'gather' && ord.phase === 2) { const cs = 12 * k; ctx.drawImage(carrySprite(u.carryKind), x - u.face * 7 * k - cs / 2, y - 24 * k, cs, cs); }
-      ctx.drawImage(atlas, frame * cell, (u.face < 0 ? 1 : 0) * cell, cell, cell, x - UFEET.x * k, y - UFEET.y * k, size, size);
+      this.blitUnit(img, u.type, frame, x, y, k, u.face < 0);
+      // dust kicked up by cavalry at speed
+      if (full && o.animate && gfx.particles && cfg.cls === 'cavalry' && u.moving && ((this.frame + u.id) % 8 === 0) && this.parts.length < 300) {
+        const wx = u.px + (u.x - u.px) * alpha - u.face * 0.32, wy = yy - 0.02;
+        this.parts.push({ x: wx, y: wy, z: 0.05, vx: -u.face * (0.3 + Math.random() * 0.4), vy: (Math.random() - 0.5) * 0.3, vz: 0.5 + Math.random() * 0.6, life: 0, max: 0.45 + Math.random() * 0.3, color: Math.random() < 0.5 ? 'rgba(184,168,136,0.45)' : 'rgba(150,132,104,0.4)', size: 0.06 + Math.random() * 0.05, grav: 1.5, puff: true });
+      }
       // monks at work
       if (cfg.cls === 'monk' && ord?.t === 'heal' && u.anim > 0 && gfx.particles) { ctx.strokeStyle = 'rgba(160,255,150,0.6)'; ctx.lineWidth = 1.5; const p = (now * 1.4 + u.id) % 1; ctx.beginPath(); ctx.ellipse(x, y, ts * (0.3 + p * 0.5), ts * (0.15 + p * 0.25), 0, 0, 6.3); ctx.stroke(); }
     }
