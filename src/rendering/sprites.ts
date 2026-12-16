@@ -50,9 +50,10 @@ export function unitGeom(type: string): UnitGeom {
  *  base    0 idle · 1 idle, breathing in · 2-9 walk (eight frames, one full stride)
  *  attack  0 guard · 1 wind-up · 2 strike · 3 follow-through · 4 recover
  *  death   0 hit · 1 knees go · 2 falling · 3 hits the ground · 4 lying
+ *  idle    0 weight on one leg, weapon lowered · 1 leaning on the weapon (riders: the horse grazes · the rider slouches)
  *  w:*     villager work cycles, each with its own length and rhythm (WORK)
  */
-export const STRIP_FRAMES: Record<string, number> = { base: 10, attack: 5, death: 5, 'w:chop': 6, 'w:mine': 6, 'w:hoe': 6, 'w:build': 4, 'w:pick': 6 };
+export const STRIP_FRAMES: Record<string, number> = { base: 10, attack: 5, death: 5, idle: 2, 'w:chop': 6, 'w:mine': 6, 'w:hoe': 6, 'w:build': 4, 'w:pick': 6 };
 export const STRIPS = Object.keys(STRIP_FRAMES);
 export const WALK0 = 2, WALKN = 8;
 /** Work cycles: the tool in hand and how long each frame is held (seconds). */
@@ -226,6 +227,67 @@ function attack(P: ManPose, f: number, wk: string, L: Look) {
   }
 }
 
+/** Standing easy: the weight on one hip, or leaning on the weapon. */
+function idle(P: ManPose, f: number, wk: string, L: Look) {
+  P.breath = 0.3;
+  if (!P.seat) {
+    if (f === 0) { P.la = 0.2; P.lk = 0.42; P.ra = -0.04; P.rk = 0.04; P.bend = -0.04; }
+    else { P.la = -0.12; P.lk = 0.1; P.ra = 0.14; P.rk = 0.12; P.bend = 0.08; }
+  }
+  if (f === 0) { // the weapon hand drops and the weapon tips forward a little
+    P.hy += 1.4; P.hx += 0.4;
+    if (wk !== 'bow' && wk !== 'longbow' && wk !== 'none' && wk !== 'basket') P.wa += 0.22;
+    if (P.two === 0 && !P.offFront) { P.oy += 1; P.ox += 0.6; }
+    return;
+  }
+  switch (wk) {
+    case 'spear': case 'pike': case 'staff': case 'huntspear': // butt on the ground, both hands up the shaft
+      P.hx = 4.6; P.hy = 7.4; P.wa = -1.57; P.slide = wk === 'pike' ? 0.55 : wk === 'huntspear' ? 0.92 : 0.78; P.ox = 4.2; P.oy = 9.4; P.offFront = true; break;
+    case 'lance': P.hx = 4.6; P.hy = 6.4; P.wa = -1.15; break;
+    case 'sword': case 'long': case 'axe': case 'greataxe': case 'hatchet': case 'pick': case 'hammer': case 'hoe': // point down in front, hands on the pommel
+      P.hx = 5.4; P.hy = 7.4; P.wa = 1.5; P.two = 0; P.ox = 5; P.oy = 7.2; P.offFront = true; break;
+    case 'bow': case 'longbow': P.hx = 5.6; P.hy = 9.4; P.wa = 0; break; // the bow hangs at his side
+    case 'crossbow': P.hx = 4.4; P.hy = 8.6; P.wa = 1.1; P.two = 0; break; // held muzzle down
+    default: P.hx = 2.6; P.hy = 9.6; P.ox = -2.4; P.oy = 9.6; // hands clasped in front
+  }
+  if (L.shield) { P.ox = -3.9; P.oy = 7.6; P.offFront = false; } // the shield stays on its arm
+}
+
+/** Carrying a load home ('c:wood' …): the arms hold it instead of swinging; it bobs with the stride. */
+function haul(P: ManPose, wk: string, f: number) {
+  const bob = f >= 0 ? Math.abs(Math.sin((f / WALKN) * TAU)) * 0.5 : 0;
+  P.two = 0;
+  if (wk === 'c:wood') { P.hx = 3.6; P.hy = -1 - bob; P.ox = -3.4; P.oy = -0.6 - bob; P.offFront = false; } // logs on the shoulders, steadied front and back
+  else if (wk === 'c:gold') { P.hx = -0.6; P.hy = 0.6 - bob; P.ox = -3.6; P.oy = 7.6; } // a sack over the shoulder, held by its neck
+  else { P.hx = 5.4; P.hy = 7.4 - bob; P.ox = 4.6; P.oy = 7.8 - bob; P.offFront = true; } // a block of stone or a basket of food in both arms
+}
+
+/** The load itself, in the torso's frame (shoulder line at shY); back loads go behind the body, the rest in front. */
+function load(x: Ctx, wk: string, shY: number, P: ManPose, back: boolean) {
+  if (wk === 'c:gold') {
+    if (!back) return;
+    ell(x, -5, shY + 1.2, 4, 3.7, '#9a7d52'); ell(x, -5.6, shY + 0.2, 2.4, 1.5, '#b39467'); x.fillStyle = 'rgba(0,0,0,0.18)'; x.fillRect(-6.4, shY + 2.6, 4.4, 1);
+    circ(x, -3.8, shY - 2, 1.2, '#f2c531'); circ(x, -5.8, shY - 1.6, 1.1, '#f6d24a'); circ(x, -4.8, shY - 2.6, 0.55, '#fff2a8');
+    line(x, -2.4, shY - 1, P.hx, P.hy + shY, '#6e5638', 0.9);
+    return;
+  }
+  if (wk === 'c:wood') { // three logs across the shoulders behind his head, cut ends showing
+    if (!back) return;
+    for (let i = 0; i < 3; i++) {
+      const yy = shY - 0.2 - i * 1.6, x0 = -8.4 + i * 0.7, x1 = 7.6 - i * 0.5;
+      line(x, x0, yy + 0.6, x1, yy - 0.6, i % 2 ? '#8a6238' : '#74502c', 2);
+      circ(x, x1, yy - 0.6, 1.1, '#d9b47c'); circ(x, x1, yy - 0.6, 0.45, '#b48a56');
+    }
+    return;
+  }
+  if (back) return;
+  const cx = (P.hx + P.ox) / 2 + 0.6, cy = shY + (P.hy + P.oy) / 2 - 0.4;
+  x.save(); x.translate(cx, cy); x.scale(1.35, 1.35);
+  if (wk === 'c:stone') { poly(x, [-3.4, 2.4, -3, -2, 0.4, -3, 3.4, -1.4, 3.2, 2.6], '#9a9b9f'); poly(x, [-3, -2, 0.4, -3, 3.4, -1.4, 0, -0.6], '#c3c4c7'); line(x, 0, -0.6, 0.4, 2.4, 'rgba(0,0,0,0.25)', 0.5); }
+  else { rrect(x, -3.4, -1.4, 6.8, 4.4, 1.6, '#b08a57'); line(x, -3, 0.4, 3, 0.4, '#8a6238', 0.6); circ(x, -1.6, -1.4, 1.2, '#c8372d'); circ(x, 0.6, -1.8, 1.2, '#d9a441'); circ(x, 2, -1.2, 1.1, '#7fa84a'); }
+  x.restore();
+}
+
 /** Villager work frames (WORK). */
 function work(P: ManPose, strip: string, f: number) {
   const S6 = (rows: number[][]) => { const v = rows[f]; P.hx = v[0]; P.hy = v[1]; P.wa = v[2]; P.bend = v[3]; if (v.length > 4) P.wl = v[4]; };
@@ -271,6 +333,8 @@ function poseFor(L: Look, wk: string, strip: string, f: number, mounted: boolean
   carry(P, wk, L);
   if (strip === 'base') { if (f >= WALK0) { if (!mounted) walk(P, f - WALK0, wk); else P.sway = 1.6; } else P.breath = f === 1 ? 0.6 : 0; }
   else if (strip === 'attack') attack(P, f, wk, L);
+  else if (strip === 'idle') idle(P, f, wk, L);
+  if (wk.startsWith('c:')) haul(P, wk, strip === 'base' && f >= WALK0 ? f - WALK0 : -1);
   else if (strip === 'death') { if (!mounted || f >= 3) { P.seat = false; death(P, f); } else { P.bend = [-0.35, 0.4, 0.1][f]; P.hx = 6; P.hy = -1; P.wa = -2; P.ox = -5; P.oy = 1; } }
   else work(P, strip, f);
   return P;
@@ -354,7 +418,7 @@ function weapon(x: Ctx, kind: string, hx: number, hy: number, a: number, metal: 
 }
 
 /** Horse pose: gait phase (radians, or -1 standing), pitch, legs folded (0-1) and lying on its side. */
-interface HorsePose { t: number; pitch: number; fold: number; lie: boolean; breath: number }
+interface HorsePose { t: number; pitch: number; fold: number; lie: boolean; breath: number; graze?: boolean }
 
 /** Returns the saddle point so the rider rides with the horse. */
 function drawHorse(x: Ctx, kind: string, color: string, rank: number, rc: string, H: HorsePose, C: CivLook): [number, number] {
@@ -398,7 +462,7 @@ function drawHorse(x: Ctx, kind: string, color: string, rank: number, rc: string
   ell(x, 0.5, 2.8, 10, 2.5, dk); // belly in shade
   ell(x, -6.6, -3.4, 3.6, 1.6, lt); ell(x, 2, -3.8, 6, 1.2, lt);
   // neck, head and ears
-  x.save(); x.translate(7, -2); x.rotate(nb * 0.06 + (H.lie ? 0.95 : 0)); x.translate(-7, 2);
+  x.save(); x.translate(7, -2); x.rotate(nb * 0.06 + (H.lie ? 0.95 : H.graze ? 0.62 : 0)); x.translate(-7, 2);
   poly(x, [5.5, -4.6, 10.4, -13.4, 14.4, -12.2, 13.4, -3.6, 9, 1.4], hc);
   poly(x, [9.6, -2.2, 13.4, -3.6, 14, -8, 12, -5], dk);
   poly(x, [10.2, -13.8, 14.6, -13.2, 18.6, -9.6, 18.4, -7.2, 15.6, -6.4, 12.2, -8.6], hc);
@@ -482,6 +546,7 @@ function drawMan(x: Ctx, type: string, color: string, rank: number, P: ManPose, 
     line(x, -6.2 - P.sway * 1.6, 2.4, -1.6, 1, rc, rank === 3 ? 1 : 0.8); // hem in the rank metal
     line(x, -4.4, shY + 0.8, -6.2 - P.sway * 1.6, 2.4, shade(rc, -0.1), 0.6);
   }
+  if (wk.startsWith('c:')) load(x, wk, shY, P, true);
   if (L.quiver) { line(x, -3.6, shY + 1, -5.4, -1.2, '#5a3f24', 2.4); line(x, -3.6, shY - 0.4, -2.8, shY - 2.6, '#e9e2cf', 0.7); line(x, -4.4, shY, -4.6, shY - 2.4, '#e9e2cf', 0.7); }
   x.restore();
   if (!P.seat) drawLeg(far, shade(legc, -0.28), false);
@@ -561,7 +626,8 @@ function drawMan(x: Ctx, type: string, color: string, rank: number, P: ManPose, 
   const armc = L.robe ? '#6f5237' : ac || shade(color, 0.08);
   if (P.noWeapon) { arm(sN, wH, armc, 2.5); }
   else {
-    if (wk !== 'none' && wk !== 'basket') weapon(x, wk, wH[0], wH[1], wa, metal, { ...P, ox: oH[0], oy: oH[1] });
+    if (wk.startsWith('c:')) load(x, wk, shY, { ...P, hx: P.hx, hy: P.hy, ox: P.ox, oy: P.oy }, false);
+    else if (wk !== 'none' && wk !== 'basket') weapon(x, wk, wH[0], wH[1], wa, metal, { ...P, ox: oH[0], oy: oH[1] });
     if (P.two > 0) arm(sF, oH, offCol, 2.3);
     arm(sN, wH, armc, 2.5);
     line(x, sN[0] - 0.3, sN[1] - 0.4, (sN[0] + wH[0]) / 2, (sN[1] + wH[1]) / 2 - 0.6, 'rgba(255,255,255,0.18)', 0.6);
@@ -643,6 +709,7 @@ function drawRider(x: Ctx, type: string, color: string, rank: number, strip: str
   const H: HorsePose = { t: -1, pitch: 0, fold: 0, lie: false, breath: 0 };
   if (strip === 'base') { if (f >= WALK0) { H.t = ((f - WALK0) / WALKN) * TAU; H.pitch = Math.sin(H.t + 0.6) * 0.05; } else H.breath = f === 1 ? 1 : 0; }
   else if (strip === 'attack') H.pitch = [0, -0.05, 0.04, 0.03, 0][f];
+  else if (strip === 'idle') { H.graze = f === 0; H.breath = 0.5; }
   else if (strip === 'death') { H.pitch = [-0.14, 0.16, 0.05, 0, 0][f]; H.fold = [0, 0.55, 1, 0, 0][f]; H.lie = f >= 3; }
   const P = poseFor(L, weaponOf(L, tool), strip, f, true);
   const [sx, sy] = drawHorse(x, L.mount!, color, rank, rc, H, civLook(civ));
