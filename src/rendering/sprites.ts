@@ -22,8 +22,8 @@ const cache = new Map<string, HTMLCanvasElement>();
 // =====================================================================================
 //
 // A unit's frames are cached as strips: one canvas per (type, colour, rank, strip, tool),
-// one row, facing right. Left-facing units are the same picture mirrored at draw time (the
-// atlas used to hold an identical mirrored row). Strips are built only when first needed, so
+// one row, facing right. Left-facing units use a mirrored copy made the first time a strip is
+// drawn facing left (unitStripLeft), so drawing them needs no transform change per unit. Strips are built only when first needed, so
 // a soldier who never fights never pays for his attack frames and only villagers have work
 // strips.
 
@@ -706,6 +706,22 @@ export function unitStrip(type: string, color: string, rank: number, strip: stri
   return c;
 }
 let stripBytes = 0;
+const mirrors = new WeakMap<HTMLCanvasElement, HTMLCanvasElement>();
+/**
+ * The same strip facing left: every frame flipped inside its own cell, so the unit stands at
+ * (w - fx, fy). Made on first use; drawing it needs no transform change per unit.
+ */
+export function unitStripLeft(c: HTMLCanvasElement, type: string): HTMLCanvasElement {
+  let m = mirrors.get(c);
+  if (m) return m;
+  const G = unitGeom(type), cw = G.w * S, n = Math.round(c.width / cw);
+  m = document.createElement('canvas'); m.width = c.width; m.height = c.height;
+  const x = m.getContext('2d')!;
+  for (let f = 0; f < n; f++) { x.setTransform(-1, 0, 0, 1, (2 * f + 1) * cw, 0); x.drawImage(c, f * cw, 0, cw, c.height, f * cw, 0, cw, c.height); }
+  mirrors.set(c, m);
+  stripBytes += m.width * m.height * 4;
+  return m;
+}
 /** Bytes held by unit strips built so far (for the developer panel and the playtest). */
 export function unitStripBytes(): number { return stripBytes; }
 

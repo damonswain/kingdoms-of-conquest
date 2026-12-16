@@ -13,7 +13,7 @@ import { UNITS, unitRadius } from '../config/units';
 import { BUILDINGS } from '../config/buildings';
 import { RANK_COLORS, RANK_NAMES } from '../config/veterans';
 import { unitStats, buildingMaxHp } from '../entities/stats';
-import { unitStrip, unitGeom, workFrame, windupTime, WALK0, WALKN, buildingSprite, buildingShadow, buildingMeta, constructionSprite, nodeSprite, treeSprite, groundPlant, carrySprite, shadowBlob, shade, BTOP, SHADOW_PAD, TREE_W, TREE_H, TREE_FOOT } from './sprites';
+import { unitStrip, unitStripLeft, unitGeom, workFrame, windupTime, WALK0, WALKN, buildingSprite, buildingShadow, buildingMeta, constructionSprite, nodeSprite, treeSprite, groundPlant, carrySprite, shadowBlob, shade, BTOP, SHADOW_PAD, TREE_W, TREE_H, TREE_FOOT } from './sprites';
 import { hash2 } from '../core/rng';
 
 export const TILE = 32;
@@ -1039,15 +1039,12 @@ export class Renderer {
   }
 
   // ------------------------------------------------------------------ units
-  /** One unit frame from its strip; strips face right and are mirrored here for units facing left. */
+  /** One unit frame from its strip; units facing left use the strip's cached mirror image. */
   private blitUnit(img: HTMLCanvasElement, type: string, frame: number, x: number, y: number, k: number, left: boolean) {
     const ctx = this.ctx, G = unitGeom(type), cw = G.w * SS, ch = G.h * SS;
     if (!left) { ctx.drawImage(img, frame * cw, 0, cw, ch, x - G.fx * k, y - G.fy * k, G.w * k, G.h * k); return; }
-    // mirror about the unit's own x; the world is drawn under a plain (dpr, 0, 0, dpr, 0, 0) transform
-    const d = this.dpr;
-    ctx.setTransform(-d, 0, 0, d, 2 * x * d, 0);
-    ctx.drawImage(img, frame * cw, 0, cw, ch, x - G.fx * k, y - G.fy * k, G.w * k, G.h * k);
-    ctx.setTransform(d, 0, 0, d, 0, 0);
+    // the mirrored strip (cached) has the unit at w - fx in each cell
+    ctx.drawImage(unitStripLeft(img, type), frame * cw, 0, cw, ch, x - (G.w - G.fx) * k, y - G.fy * k, G.w * k, G.h * k);
   }
 
   private drawUnit(g: Game, u: Unit, yy: number, o: DrawOpts, sx: (x: number) => number, sy: (y: number) => number, ts: number, alpha: number, now: number, colors: string[]) {
