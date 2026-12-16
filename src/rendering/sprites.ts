@@ -849,6 +849,7 @@ export function forgetBuildingAge(civId: string, age: number): number {
 }
 /** Where a building's flags, chimneys and windmill sails sit (logical sprite pixels). */
 export function buildingMeta(type: string, civId: string, age = 2): BuildingMeta {
+  if (BUILDINGS[type].walkable) age = 2;
   let m = metas.get(`${type}|${civId}|${age}`);
   if (!m) { buildingSprite(type, civId, '#888888', 0, '', age); m = metas.get(`${type}|${civId}|${age}`)!; }
   return m;

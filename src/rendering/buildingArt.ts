@@ -758,7 +758,7 @@ export function drawBuilding(p: Painter, type: string, variant = 'h') {
       { const c = B(0, 0, 0, 0, 0); g.save(); path(g, pts3(c, [[2, 2, 0], [60, 2, 0], [60, 46, 0], [2, 46, 0]])); g.clip(); cobbles(g, 0, 0, W, base + 4, 3); g.restore(); }
       stoneBlock(p, B(6, 42, 50, 6, 22), mix(wall, '#1c1a18', 0.1), { seed: 21 });
       stoneBlock(p, B(-1, 40, 12, 11, 34), mix(wall, '#1c1a18', 0.06), { roof: 'pyr', seed: 5 });
-      stoneBlock(p, B(51, 40, 12, 11, 34), mix(wall, '#1c1a18', 0.06), { roof: 'pyr', seed: 6 });
+      stoneBlock(p, B(49.5, 40, 12, 11, 34), mix(wall, '#1c1a18', 0.06), { roof: 'pyr', seed: 6 });
       stoneBlock(p, B(0, 6, 6, 36, 22), wall, { seed: 22, sideSlits: 0 });
       const kb = B(17, 20, 28, 18, 52);
       stoneBlock(p, kb, keep, { seed: 9, sideSlits: 1, flag: 2 });
@@ -785,7 +785,7 @@ export function drawBuilding(p: Painter, type: string, variant = 'h') {
       { const c = blk(ox, oy, 0, 0, 0, 0, 0); g.save(); path(g, pts3(c, [[2, 2, 0], [86, 2, 0], [86, 64, 0], [2, 64, 0]])); g.clip(); cobbles(g, 0, 0, W, base + 4, 5); g.restore(); }
       stoneBlock(p, B(8, 60, 72, 7, 26), dark, { seed: 31 });
       { const [cx, cy] = pr(B(0, 0, 0, 0, 0), 5, 63, 0); roundTower(p, cx, cy, 9.5, 44, dark, { roof: true, seed: 3, flag: 1 }); }
-      { const [cx, cy] = pr(B(0, 0, 0, 0, 0), 82, 63, 0); roundTower(p, cx, cy, 9.5, 44, dark, { roof: true, seed: 4, flag: 1 }); }
+      { const [cx, cy] = pr(B(0, 0, 0, 0, 0), 79.5, 63, 0); roundTower(p, cx, cy, 9.5, 44, dark, { roof: true, seed: 4, flag: 1 }); }
       stoneBlock(p, B(0, 8, 7, 54, 26), mix(wall, '#1c1a18', 0.05), { seed: 32, sideSlits: 0 });
       house(p, B(8, 26, 15, 32, 15), { roof: 'gd', L: look(p, true), door: 6, win: 0, sideWin: 2, seed: 33 });
       const kb = B(27, 32, 36, 24, 56);
@@ -818,7 +818,7 @@ export function drawBuilding(p: Painter, type: string, variant = 'h') {
       house(p, B(0, 20, 20, 22, 14), { roof: p.age === 0 ? 'hip' : 'gx', L: Lm, door: 6, doorAt: 0.45, win: 0, seed: 9 });
       woodpile(x, ...pr(B(0, 0, 0, 0, 0), 1, 16, 0), 14);
       // the bell tower
-      const tb = B(83, 22, 19, 17, p.age === 0 ? 58 : 74);
+      const tb = B(80, 22, 19, 17, p.age === 0 ? 58 : 74);
       if (p.age === 0) house(p, tb, { roof: 'pyr', L: { ...L, wall: L.turf ? 'logs' : 'frame', col: L.turf ? L.col : '#a08a66', plinth: 0.15 }, door: 6, win: 0, sideWin: 0, seed: 17 });
       else stoneBlock(p, tb, L.turf ? '#93806a' : L.stone, { roof: 'pyr', flag: 2, seed: 17, slits: 0, sideSlits: 1, ivy: p.age === 2 ? 22 : 0 });
       { const cx = tb.x + tb.w / 2, ty = tb.y - tb.h; x.fillStyle = '#1d1a17'; x.beginPath(); x.arc(cx, ty + 12, 4, Math.PI, 0); x.fill(); x.fillRect(cx - 4, ty + 12, 8, 5); circ(x, cx, ty + 12.5, 2.2, '#d9b45a'); x.fillStyle = '#b08a34'; x.fillRect(cx - 2.6, ty + 14, 5.2, 1); if (p.age > 0) { banner(x, cx, ty + 24, 7, 12, color); door(x, cx, tb.y, 6.5, 10.5, true, true); } else { const q = pr(tb, tb.w / 2, tb.d / 2, tb.h + riseFor(tb, 'pyr', L, L.roof)); meta.flags.push([q[0], q[1], 2]); } }
@@ -829,7 +829,7 @@ export function drawBuilding(p: Painter, type: string, variant = 'h') {
       box(p, B(0, 0, 0, 0, 0), 24 + 17 - 9, -6, 0, 18, 4, 2.2, '#9a958a'); box(p, B(0, 0, 0, 0, 0), 24 + 17 - 7.5, -3.5, 0, 15, 2, 3.2, '#a39e93');
       // a well, a cart and goods in the yard
       { const [wx, wy2] = pr(B(0, 0, 0, 0, 0), 70, 4, 0); ell(x, wx, wy2, 5.4, 3, '#8f8b82'); ell(x, wx, wy2 - 0.4, 3.8, 2, '#2f4a66'); masonry(x, wx - 5.4, wy2 - 0.2, 10.8, 3, '#9a968c', 2, 3); line(x, wx - 5, wy2, wx - 5, wy2 - 10, PAL.wood, 1.3); line(x, wx + 5, wy2, wx + 5, wy2 - 10, PAL.wood, 1.3); poly(x, [wx - 7, wy2 - 9.4, wx + 7, wy2 - 9.4, wx + 4.4, wy2 - 13, wx - 4.4, wy2 - 13], L.roof === 'thatch' ? PAL.thatch : L.roofCol); line(x, wx, wy2 - 9.4, wx, wy2 - 4, '#d8cba6', 0.5); }
-      cart(x, 14, base + 1, p.age === 0 ? 'hay' : 'sacks');
+      cart(x, 17, base + 1, p.age === 0 ? 'hay' : 'sacks');
       crate(x, W - 30, base + 2, 5); barrel(x, W - 21, base + 2); sack(x, W - 13, base + 2); barrel(x, 62, base + 1.2, 2.4, 5.4);
       break;
     }
@@ -838,7 +838,7 @@ export function drawBuilding(p: Painter, type: string, variant = 'h') {
       const B = (u: number, d: number, w: number, dd: number, h: number) => blk(ox, oy, u, d, w, dd, h);
       yard(p, 2, base - 22, W - 4, 24, 'rgba(128,100,64,0.42)');
       // a cottage with its gable to the lane, a long side running back, and a lean-to store
-      const main = B(10, 8, 27, 36, 16);
+      const main = B(9, 8, 24, 35, 16);
       const r = house(p, main, { roof: 'gd', L, win: 0, door: 6.5, doorAt: 0.62, sideWin: 2, seed: 5 });
       chimney(p, main, 'gd', r, 5, 24, 5, L.age === 0 ? '#8a7b66' : '#8f8881');
       woodpile(x, ...pr(B(0, 0, 0, 0, 0), 37, 2, 0), 11);
@@ -853,7 +853,7 @@ export function drawBuilding(p: Painter, type: string, variant = 'h') {
       const B = (u: number, d: number, w: number, dd: number, h: number) => blk(ox, oy, u, d, w, dd, h);
       yard(p, 4, base - 22, W - 8, 24);
       // a granary beside the mill
-      house(p, B(36, 18, 16, 18, 11), { roof: 'gx', L, door: 5.5, win: 0, sideWin: 0, seed: 15 });
+      house(p, B(29, 14, 12, 16, 11), { roof: 'gx', L, door: 5.5, win: 0, sideWin: 0, seed: 15 });
       if (p.age === 0) {
         // a post mill: a boarded body on a trestle, turned to the wind by its tail pole
         const cx = 22, legY = base - 3;
@@ -896,7 +896,7 @@ export function drawBuilding(p: Painter, type: string, variant = 'h') {
       } });
       logPile(x, W * 0.6, base + 1.2);
       ell(x, 10, base + 2, 3.8, 2, PAL.woodDark); ell(x, 10, base + 0.6, 3.8, 2, '#c9a46c'); line(x, 10, base, 13, base - 8.6, PAL.wood, 1.4); poly(x, [12.6, base - 10.6, 15.6, base - 10, 15, base - 6.6, 12.8, base - 7.4], '#a9afb6');
-      cart(x, W - 14, base - 16, 'logs');
+      cart(x, W - 18, base - 16, 'logs');
       break;
     }
     case 'miningCamp': {
@@ -1024,7 +1024,7 @@ export function drawBuilding(p: Painter, type: string, variant = 'h') {
       const ox = 3, oy = base, L = look(p, true);
       const B = (u: number, d: number, w: number, dd: number, h: number) => blk(ox, oy, u, d, w, dd, h);
       yard(p, 4, base - 30, W - 8, 32);
-      house(p, B(40, 36, 30, 20, 15), { roof: 'gx', L: { ...L, wall: L.turf ? L.wall : 'stone', col: L.turf ? L.col : '#cdc6b4' }, door: 0, win: 3, sideWin: 1, seed: 19 });
+      house(p, B(36, 36, 23, 18, 15), { roof: 'gx', L: { ...L, wall: L.turf ? L.wall : 'stone', col: L.turf ? L.col : '#cdc6b4' }, door: 0, win: 3, sideWin: 1, seed: 19 });
       const tb = B(54, 8, 16, 16, p.age === 0 ? 56 : 72);
       if (p.age === 0) house(p, tb, { roof: 'pyr', L: { ...L, wall: 'logs', col: '#85663f', plinth: 0 }, door: 0, win: 0, sideWin: 0, seed: 25 });
       else stoneBlock(p, tb, L.turf ? '#93806a' : '#c6c1b4', { roof: 'pyr', seed: 25, sideSlits: 1 });
