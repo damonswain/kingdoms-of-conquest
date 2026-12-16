@@ -90,6 +90,8 @@ export interface Unit {
   job?: string; // automation bookkeeping (front, heal, resp, ...)
   /** Building this archer was stationed in by an advisor or the AI to add arrows (id). */
   station?: number;
+  /** The work a villager left to build or repair, taken up again when that job is done (or dropped by any other order). */
+  resume?: Order;
   /** Called in by a town bell: which Town Center rang, and what to go back to at the all clear. */
   bell?: { tc: number; order: Order | null; queue: Order[]; ovr: boolean };
 }

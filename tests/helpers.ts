@@ -5,6 +5,7 @@ import { spawnUnit, spawnBuilding, canPlace } from '../src/entities/factory';
 import type { Unit } from '../src/core/types';
 import type { DamageSource } from '../src/combat/combat';
 import { buildingMaxHp } from '../src/entities/stats';
+import { serialize } from '../src/save/serialize';
 
 /** A quiet test world: one human, one AI that never thinks, no fog. */
 export function testGame(mut?: (s: GameSettings) => void, seed = 12345): Game {
@@ -41,3 +42,17 @@ export function fortNear(g: Game, type: string, owner: number, dx = 0, dy = 12) 
   throw new Error('no site for ' + type);
 }
 export const src = (unit: Unit, atk = 9999): DamageSource => ({ atk, type: unit.type, pierce: false, unit, owner: unit.owner, fromBuilding: false });
+
+/** First differing path in two plain objects (for a readable failure). */
+export function firstDiff(a: unknown, b: unknown, path = ''): string {
+  if (a === b) return '';
+  if (typeof a !== 'object' || typeof b !== 'object' || !a || !b) return `${path}: ${JSON.stringify(a)?.slice(0, 80)} vs ${JSON.stringify(b)?.slice(0, 80)}`;
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  for (const k of keys) { const d = firstDiff((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k], `${path}.${k}`); if (d) return d; }
+  return '';
+}
+/** '' when two games hold the same state (the order of keys inside an object does not matter). */
+export function sameState(g: Game, g2: Game): string {
+  const a = serialize(g), b = serialize(g2);
+  return a === b ? '' : firstDiff(JSON.parse(a), JSON.parse(b));
+}

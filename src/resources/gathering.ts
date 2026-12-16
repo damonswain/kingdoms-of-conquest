@@ -323,21 +323,36 @@ export function fellTree(g: Game, i: number) {
   if (sp > 0) g.s.stumps.push(i);
 }
 
-export function doBuild(g: Game, u: Unit, o: Extract<Order, { t: 'build' }>, dt: number, st: UStats) {
-  let b = g.buildings.get(o.id);
-  if (!b || b.dead || b.progress >= 1) {
-    // carry on with the next unfinished foundation nearby, or start working the new building
-    let next: Building | null = null, bd = 12;
-    for (const c of g.buildingsNear(u.x, u.y, 12)) {
-      if (c.owner !== u.owner || c.progress >= 1) continue;
-      const d = distRect(u.x, u.y, c);
-      if (d < bd) { bd = d; next = c; }
-    }
-    if (next) { o.id = next.id; u.path = null; u.gk = -1; return; }
-    finish(u);
-    if (b && !b.dead) autoWork(g, u, b);
-    return;
+/** An unfinished foundation of the unit's owner within 12 tiles, nearest first. */
+function nearbyFoundation(g: Game, u: Unit): Building | null {
+  let next: Building | null = null, bd = 12;
+  for (const c of g.buildingsNear(u.x, u.y, 12)) {
+    if (c.owner !== u.owner || c.progress >= 1 || c.dead) continue;
+    const d = distRect(u.x, u.y, c);
+    if (d < bd) { bd = d; next = c; }
   }
+  return next;
+}
+
+/**
+ * A builder's job is over (the building is finished or gone). Queued orders come first; then
+ * the work it left; then, for a builder who had nothing else, the obvious use of what it built
+ * (work the farm, gather by the camp or mill) or a foundation nearby that still needs hands.
+ * Computer players and wall builders move straight on to the next foundation, as before.
+ */
+function afterBuilding(g: Game, u: Unit, b: Building | undefined) {
+  finish(u);
+  if (u.queue.length) return; // the unit system takes the next queued order
+  const next = nearbyFoundation(g, u);
+  if (next && (u.owner !== 0 || (b && BUILDINGS[b.type].wall))) { u.order = { t: 'build', id: next.id }; return; }
+  if (u.resume) { u.order = u.resume; u.resume = undefined; return; }
+  if (b && !b.dead) autoWork(g, u, b);
+  if (!u.order && next) u.order = { t: 'build', id: next.id };
+}
+
+export function doBuild(g: Game, u: Unit, o: Extract<Order, { t: 'build' }>, dt: number, st: UStats) {
+  const b = g.buildings.get(o.id);
+  if (!b || b.dead || b.progress >= 1) { afterBuilding(g, u, b); return; }
   if (touching(u, b) || distRect(u.x, u.y, b) <= 1.35) {
     u.path = null;
     const cx = b.x + b.w / 2;
@@ -350,6 +365,12 @@ export function doBuild(g: Game, u: Unit, o: Extract<Order, { t: 'build' }>, dt:
     b.hp = Math.min(max, b.hp + frac * max);
     if (b.progress >= 1) completeBuilding(g, b);
   } else if (approach(g, u, b.x, b.y, b.x + b.w - 1, b.y + b.h - 1, 1, st.speed * dt)) finish(u);
+}
+
+/** Repairs done: back to the work the villager left, unless orders are queued. */
+function afterRepair(u: Unit) {
+  finish(u);
+  if (!u.queue.length && u.resume) { u.order = u.resume; u.resume = undefined; }
 }
 
 /** After finishing an economic building, start using it. */
@@ -365,10 +386,10 @@ function autoWork(g: Game, u: Unit, b: Building) {
 
 export function doRepair(g: Game, u: Unit, o: Extract<Order, { t: 'repair' }>, dt: number, st: UStats) {
   const b = g.buildings.get(o.id);
-  if (!b || b.dead) { finish(u); return; }
+  if (!b || b.dead) { afterRepair(u); return; }
   if (b.progress < 1) { u.order = { t: 'build', id: b.id }; return; }
   const max = buildingMaxHp(g, b);
-  if (b.hp >= max) { finish(u); return; }
+  if (b.hp >= max) { afterRepair(u); return; }
   if (touching(u, b) || distRect(u.x, u.y, b) <= 1.35) {
     u.path = null;
     const cfg = BUILDINGS[b.type];

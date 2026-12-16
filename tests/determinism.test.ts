@@ -6,7 +6,7 @@ import { defaultSettings } from '../src/config/gameDefaults';
 import { setSystem, applyArmyPreset } from '../src/automation/index';
 import { serialize, deserialize } from '../src/save/serialize';
 import type { Game } from '../src/core/game';
-import { testGame, soldier, field, fortNear } from './helpers';
+import { testGame, soldier, field, fortNear, sameState } from './helpers';
 import { orderMove } from '../src/core/commands';
 
 const run = (g: Game, s: number) => { for (let i = 0; i < Math.round(s * 10); i++) g.tick(); };
@@ -24,15 +24,6 @@ function match(seed: number) {
   return g;
 }
 
-/** First differing path in two plain objects (for a readable failure). */
-function firstDiff(a: unknown, b: unknown, path = ''): string {
-  if (a === b) return '';
-  if (typeof a !== 'object' || typeof b !== 'object' || !a || !b) return `${path}: ${JSON.stringify(a)?.slice(0, 80)} vs ${JSON.stringify(b)?.slice(0, 80)}`;
-  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
-  for (const k of keys) { const d = firstDiff((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k], `${path}.${k}`); if (d) return d; }
-  return '';
-}
-
 describe('a loaded save plays on like the original', () => {
   it.each([[901, 125.3], [4242, 187.7]])('seed %i saved at %ss: identical after three more game minutes', (seed, at) => {
     const g = match(seed);
@@ -40,11 +31,10 @@ describe('a loaded save plays on like the original', () => {
     const g2 = deserialize(serialize(g));
     for (let m = 1; m <= 3; m++) {
       run(g, 60); run(g2, 60);
-      const a = serialize(g), b = serialize(g2);
-      if (a !== b) throw new Error(`diverged within minute ${m} after loading: ${firstDiff(JSON.parse(a), JSON.parse(b))}`);
+      const d = sameState(g, g2);
+      if (d) throw new Error(`diverged within minute ${m} after loading: ${d}`);
     }
     expect(g.s.units.filter((u) => u.owner === 1).length).toBeGreaterThan(5); // the AI was really playing
-    expect(serialize(g)).toBe(serialize(g2));
   }, 120000);
 });
 
@@ -60,7 +50,7 @@ describe('state the simulation reads is in the save', () => {
     expect(Array.from(g2.visible)).toEqual(Array.from(g.visible));
     expect(Array.from(g2.s.explored)).toEqual(Array.from(g.s.explored));
     run(g, 2); run(g2, 2);
-    expect(serialize(g2)).toBe(serialize(g));
+    expect(sameState(g, g2)).toBe('');
   });
   it('the last alarm survives a save (the Defense advisor and campaigns use it)', () => {
     const g = testGame();

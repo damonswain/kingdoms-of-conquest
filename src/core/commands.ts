@@ -38,8 +38,19 @@ export function manualTouch(g: Game, u: Unit) {
 }
 
 /** Give an order to one unit. Any manual order overrides an automatic retreat. */
+/** A copy of a work order that can be picked up again later: a gatherer starts from the walk to its source, or the delivery if it was carrying a load home. */
+export function resumable(o: Order | null): Order | null {
+  if (!o || o.t === 'garrison') return null;
+  return o.t === 'gather' ? { ...o, phase: o.phase === 2 || o.phase === 3 ? 2 : 0, miss: 0, bad: 0, cut: undefined } : { ...o };
+}
+
 export function give(g: Game, u: Unit, o: Order, queue = false) {
   if (u.inside || u.dead) return;
+  if (!queue || !(u.order || u.queue.length)) {
+    // a villager pulled off gathering to build or repair goes back to it afterwards; any other order forgets it
+    if ((o.t === 'build' || o.t === 'repair') && u.type === 'villager') { if (u.order?.t === 'gather' || u.order?.t === 'plant') u.resume = resumable(u.order) ?? undefined; }
+    else u.resume = undefined;
+  }
   const advisor = actor.auto && u.owner === 0;
   if (!advisor) {
     manualTouch(g, u);
@@ -91,7 +102,7 @@ export function orderAttack(g: Game, ids: number[], targetId: number, queue = fa
 }
 
 export function orderStop(g: Game, ids: number[]) {
-  for (const u of live(g, ids)) { manualTouch(g, u); u.order = null; u.queue = []; u.path = null; u.gk = -1; u.target = 0; u.retreating = false; u.hx = u.x; u.hy = u.y; }
+  for (const u of live(g, ids)) { manualTouch(g, u); u.order = null; u.queue = []; u.resume = undefined; u.path = null; u.gk = -1; u.target = 0; u.retreating = false; u.hx = u.x; u.hy = u.y; }
 }
 export function orderHold(g: Game, ids: number[]) { orderStop(g, ids); setStance(g, ids, 'stand'); }
 export function setStance(g: Game, ids: number[], s: Stance) { for (const u of live(g, ids)) if (UNITS[u.type].military) u.stance = s; }
@@ -136,9 +147,7 @@ export function ringBellInfo(g: Game, tc: Building): BellResult {
     if (!to) { let bd = 1e9; for (const b of holds) if (b !== tc && (room.get(b.id) ?? 0) > 0) { const dd = distRect(u.x, u.y, b); if (dd < bd) { bd = dd; to = b; } } }
     if (!to) break;
     room.set(to.id, room.get(to.id)! - 1);
-    const o = u.order;
-    // a gatherer picks its task up again from the walk to the source, or the delivery if it was carrying a load home
-    const saved: Order | null = !o || o.t === 'garrison' ? null : o.t === 'gather' ? { ...o, phase: o.phase === 2 || o.phase === 3 ? 2 : 0, miss: 0, bad: 0, cut: undefined } : { ...o };
+    const saved = resumable(u.order);
     // an earlier call keeps what the villager was doing before it, but this Town Center now holds it
     const old = u.bell && g.buildings.get(u.bell.tc);
     const memo = u.bell && old && !old.dead ? { ...u.bell, tc: tc.id } : { tc: tc.id, order: saved, queue: u.queue.slice(), ovr: !!u.ovr };

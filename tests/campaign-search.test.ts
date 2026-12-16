@@ -1,7 +1,7 @@
 // A full conquest must not stall when the enemy's last buildings or people are out of sight:
 // the army searches for them, fairly (fog respected), until the enemy is defeated.
 import { describe, it, expect } from 'vitest';
-import { testGame, run, soldier, fort } from './helpers';
+import { testGame, run, soldier, fort, sameState } from './helpers';
 import type { Game } from '../src/core/game';
 import { canPlace } from '../src/entities/factory';
 import { destroyBuilding, killUnit } from '../src/combat/combat';
@@ -70,6 +70,6 @@ describe('a conquest hunts down the last of the enemy', () => {
     const g2 = deserialize(serialize(g));
     expect(g2.s.auto.campaign.search).toEqual(C.search);
     run(g, 30); run(g2, 30);
-    expect(serialize(g2)).toBe(serialize(g));
+    expect(sameState(g, g2)).toBe('');
   }, 60000);
 });
