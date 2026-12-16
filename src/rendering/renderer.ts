@@ -134,9 +134,23 @@ export class Renderer {
   private fresh = true;
   private depthMap: Uint8Array | null = null;
   private depthOf: Uint8Array | null = null;
+  private woodMap: Uint8Array | null = null;
+  private woodOf: unknown = null;
+  /**
+   * Where woods stand or stood: the map's forest where a tree, stump or sapling was present when
+   * the renderer first saw the game. Felled woods keep their floor; ground cleared before play
+   * (the test battlefield, the space round each start) is open grass.
+   */
+  private woodland(g: Game): Uint8Array {
+    if (this.woodOf === g.map.forest && this.woodMap) return this.woodMap;
+    const f = g.map.forest, k = g.s.treeKind, m = new Uint8Array(N);
+    for (let i = 0; i < N; i++) m[i] = f[i] && k[i] ? 1 : 0;
+    this.woodMap = m; this.woodOf = g.map.forest;
+    return m;
+  }
   /** How deep each tile lies in the original woods: 0 open, 1 edge, 2 next row in, 3 inside. Fixed for a map, so trees keep their size when a neighbour is felled. */
   private forestDepth(g: Game): Uint8Array {
-    const f = g.map.forest as unknown as Uint8Array;
+    const f = this.woodland(g);
     if (this.depthOf === f && this.depthMap) return this.depthMap;
     const d = new Uint8Array(N);
     for (let i = 0; i < N; i++) d[i] = f[i] ? 3 : 0;
@@ -219,7 +233,7 @@ export class Renderer {
   private genBase(g: Game, cx: number, cy: number, far: boolean): ImageData { this.material(g, cx, cy); return this.compose(cx, cy, far); }
   /** The material pass for one chunk, into lowRes. */
   private material(g: Game, cx: number, cy: number) {
-    const { terrain, shade: sh, forest } = g.map, worn = this.worn;
+    const { terrain, shade: sh } = g.map, forest = this.woodland(g), worn = this.worn;
     const x0 = cx * CH, y0 = cy * CH;
     const G = CH + 2 * GA;
     const fw = this.gf[0], fs = this.gf[1], fm = this.gf[2], fd = this.gf[3], fa = this.gf[4], ff = this.gf[5], fh = this.gf[6], fn = this.gf[7], fwb = this.gf[8], fdb = this.gf[9];
@@ -450,7 +464,7 @@ export class Renderer {
       }
       if (det <= 0) continue;
       const near = (tt: number) => T(wx - 1, wy) === tt || T(wx + 1, wy) === tt || T(wx, wy - 1) === tt || T(wx, wy + 1) === tt;
-      if (t === T_GRASS && g.map.forest[wy * W + wx]) {
+      if (t === T_GRASS && this.woodland(g)[wy * W + wx]) {
         // the floor of the wood: fallen leaves, ferns, moss and the odd dead branch
         for (let k2 = 0; k2 < (det === 2 ? 9 : 4); k2++) {
           const lx = px + hash2(wx, wy, 140 + k2) * 32, ly = py + hash2(wx, wy, 150 + k2) * 32, q = hash2(wx, wy, 160 + k2);
