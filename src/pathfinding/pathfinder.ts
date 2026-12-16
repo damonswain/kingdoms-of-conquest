@@ -18,6 +18,10 @@ export class Pathfinder {
   private run = 0;
   private budget = 0;
   private cache = new Map<string, { path: number[]; tick: number }>();
+  /** Distance-to-goal maps made this tick for journeys too long for A* (see field). */
+  private fields = new Map<string, Int32Array>();
+  private spare: Int32Array[] = [];
+  private buckets: number[][] = Array.from({ length: 16 }, () => []);
   /** Statistics for the developer overlay. */
   searches = 0;
   expanded = 0;
@@ -28,6 +32,8 @@ export class Pathfinder {
     this.budget = 60000;
     // shared within one tick only: a path kept across ticks is not in the save, so a loaded game would diverge
     this.cache.clear();
+    for (const f of this.fields.values()) this.spare.push(f);
+    this.fields.clear();
   }
 
   private pushHeap(n: number, f: number) {
@@ -78,7 +84,7 @@ export class Pathfinder {
     return path.slice();
   }
 
-  find(sx: number, sy: number, x0: number, y0: number, x1: number, y1: number, reach: number, owner: number, fx = sx + 0.5, fy = sy + 0.5, maxNodes = 14000): number[] {
+  find(sx: number, sy: number, x0: number, y0: number, x1: number, y1: number, reach: number, owner: number, fx = sx + 0.5, fy = sy + 0.5, maxNodes = 14000, squeezes = 2): number[] {
     const g = this.g;
     this.searches++;
     // a point goal on a blocked tile is moved to the nearest free tile
@@ -124,10 +130,22 @@ export class Pathfinder {
     }
     this.budget -= count + 50;
     this.expanded += count;
-    let end = found >= 0 ? found : best;
+    if (found < 0 && this.hn === 0 && count < 150 && squeezes > 0) {
+      const way = this.leavePocket(start, run, hfn, owner);
+      if (way) {
+        const out = way.flatMap((i) => [(i % W) + 0.5, ((i / W) | 0) + 0.5]), last = way[way.length - 1];
+        return out.concat(this.find(last % W, (last / W) | 0, x0, y0, x1, y1, reach, owner, undefined, undefined, maxNodes, squeezes - 1));
+      }
+    }
     const tiles: number[] = [];
-    while (end !== -1 && end !== start) { tiles.push(end); end = came[end]; }
-    tiles.reverse();
+    // ran out of nodes rather than out of map: the goal is far away, or behind a maze of woods.
+    // Heading for whatever looked closest can walk a whole army into a dead end for good.
+    if (found < 0 && count > maxNodes && this.descend(this.field(gx0, gy0, gx1, gy1, owner), start, owner, tiles)) { /* the true way round */ }
+    else {
+      let end = found >= 0 ? found : best;
+      while (end !== -1 && end !== start) { tiles.push(end); end = came[end]; }
+      tiles.reverse();
+    }
     // string pulling
     const out: number[] = [];
     let ax = fx, ay = fy;
@@ -138,6 +156,94 @@ export class Pathfinder {
       if (Math.abs(nx - ax) + Math.abs(ny - ay) > 40 || !this.lineClear(ax, ay, nx, ny, owner)) { out.push(tx, ty); ax = tx; ay = ty; }
     }
     return out;
+  }
+
+  /**
+   * A crowd can push a unit diagonally between a tree and a rock into a pocket that has no proper
+   * way out (paths never cut corners). When the search has covered such a pocket completely, find
+   * the gap nearest the goal and leave through it. Never between buildings: walls stay shut.
+   */
+  private leavePocket(start: number, run: number, hfn: (x: number, y: number) => number, owner: number): number[] | null {
+    const g = this.g, sx = start % W, sy = (start / W) | 0, R = 24;
+    let from = -1, to = -1, bs = Infinity;
+    for (let y = Math.max(1, sy - R); y <= Math.min(H - 2, sy + R); y++) for (let x = Math.max(1, sx - R); x <= Math.min(W - 2, sx + R); x++) {
+      const i = y * W + x;
+      if (this.closed[i] !== run) continue;
+      for (let d = 4; d < 8; d++) {
+        const nx = x + DX[d], ny = y + DY[d], ni = ny * W + nx, a = y * W + nx, b = ny * W + x;
+        if (this.closed[ni] === run || !g.passable(ni, owner) || g.tileB[a] || g.tileB[b]) continue;
+        const sc = this.gs[i] + hfn(nx, ny);
+        if (sc < bs) { bs = sc; from = i; to = ni; }
+      }
+    }
+    if (to < 0) return null;
+    const way = [to];
+    for (let i = from; i !== -1 && i !== start; i = this.came[i]) way.push(i);
+    return way.reverse();
+  }
+
+  /**
+   * Walking distance from every tile to a goal rectangle (10 per tile, 14 per diagonal; -1 = cannot
+   * get there), flooded outwards from the goal. One map serves everyone sent to the same place in
+   * a tick, so even a large army pays for it once.
+   */
+  private field(gx0: number, gy0: number, gx1: number, gy1: number, owner: number): Int32Array {
+    const key = owner + '|' + gx0 + '|' + gy0 + '|' + gx1 + '|' + gy1;
+    const hit = this.fields.get(key);
+    if (hit) return hit;
+    const g = this.g, B = this.buckets, dist = this.spare.pop() ?? new Int32Array(N);
+    dist.fill(-1);
+    for (const b of B) b.length = 0;
+    let pending = 0;
+    for (let y = Math.max(0, gy0); y <= Math.min(H - 1, gy1); y++) for (let x = Math.max(0, gx0); x <= Math.min(W - 1, gx1); x++) {
+      const i = y * W + x;
+      if (g.passable(i, owner)) { dist[i] = 0; B[0].push(i); pending++; }
+    }
+    let n = 0;
+    for (let d = 0; pending > 0; d++) {
+      const b = B[d & 15];
+      for (let q = 0; q < b.length; q++) {
+        const cur = b[q];
+        pending--;
+        if (dist[cur] !== d) continue; // a shorter way was found since
+        n++;
+        const cx = cur % W, cy = (cur / W) | 0;
+        for (let k = 0; k < 8; k++) {
+          const nx = cx + DX[k], ny = cy + DY[k];
+          if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+          const ni = ny * W + nx, nd = d + (k >= 4 ? 14 : 10);
+          if ((dist[ni] >= 0 && dist[ni] <= nd) || !g.passable(ni, owner)) continue;
+          if (k >= 4 && (!g.passable(cy * W + nx, owner) || !g.passable(ny * W + cx, owner))) continue;
+          dist[ni] = nd; B[nd & 15].push(ni); pending++;
+        }
+      }
+      b.length = 0;
+    }
+    this.budget -= n >> 1; // a flood step is cheaper than an A* expansion
+    this.expanded += n;
+    this.fields.set(key, dist);
+    return dist;
+  }
+  /** Follow a distance map downhill from `start`, appending the tiles walked. False when the goal cannot be reached. */
+  private descend(dist: Int32Array, start: number, owner: number, tiles: number[]): boolean {
+    const g = this.g;
+    let cur = start;
+    if (dist[cur] < 0) return false;
+    while (dist[cur] > 0) {
+      const cx = cur % W, cy = (cur / W) | 0;
+      let next = -1;
+      for (let k = 0; k < 8; k++) {
+        const nx = cx + DX[k], ny = cy + DY[k];
+        if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+        const ni = ny * W + nx;
+        if (dist[ni] < 0 || dist[ni] + (k >= 4 ? 14 : 10) !== dist[cur]) continue;
+        if (k >= 4 && (!g.passable(cy * W + nx, owner) || !g.passable(ny * W + cx, owner))) continue;
+        next = ni; break;
+      }
+      if (next < 0) return false;
+      tiles.push(next); cur = next;
+    }
+    return true;
   }
 
   /** Can a unit walk straight from a to b? Samples the segment with a small body width. */

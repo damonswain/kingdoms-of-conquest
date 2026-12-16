@@ -458,7 +458,13 @@ export class Hud {
       const name = { gold: 'Gold deposit', stone: 'Stone deposit', berries: 'Berry bush', carcass: 'Carcass' }[n.type];
       html = `<div class="idata"><div class="iname">${name}</div><div class="ismall">${Math.floor(n.amount)} ${n.type === 'gold' || n.type === 'stone' ? n.type : 'food'} remaining</div><div class="ismall dim">${n.type === 'berries' ? 'Berry bushes slowly replenish after being picked clean.' : n.type === 'carcass' ? '' : 'When deposits run out, new ones appear elsewhere on the map.'}</div></div>`;
     } else { sig = 'none'; html = ''; }
-    if (sig !== this.infoSig || this.force) { el.innerHTML = html; this.infoSig = sig; }
+    if (sig !== this.infoSig || this.force) {
+      // the panel is rebuilt as queues and health change: keep the player's scroll position while the selection is the same
+      const same = sig.split('|')[0] === this.infoSig.split('|')[0], SCROLL = '.idata, .garr, .multi, .grid, .queue';
+      const kept = same ? [...el.querySelectorAll(SCROLL)].map((x) => x.scrollTop) : [];
+      el.innerHTML = html; this.infoSig = sig;
+      if (kept.some((v) => v > 0)) el.querySelectorAll(SCROLL).forEach((x, i) => { if (kept[i]) x.scrollTop = kept[i]; });
+    }
   }
 
   // ------------------------------------------------------------------ command panel

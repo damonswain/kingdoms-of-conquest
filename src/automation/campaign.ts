@@ -111,8 +111,8 @@ export const SEARCH_CELL = 16;
 const SG = Math.ceil(W / SEARCH_CELL);
 /** A cell walked through this recently is not searched again. */
 const RESWEEP = 300;
-/** A group that has not reached its cell in this long gives it up (it may be out of reach). */
-const GIVE_UP = 90;
+/** A group that has not reached its cell gives it up (it may be out of reach): this long, plus time for the walk at a slow march. */
+const GIVE_UP = 60, MARCH = 1.2;
 
 /** Remember where the target was last seen (newest first, a few places far enough apart). */
 export function noteSighting(C: CampaignAuto, x: number, y: number) {
@@ -144,8 +144,15 @@ export function searchFor(g: Game, C: CampaignAuto, tp: Player, front: Unit[]): 
   const S = (C.search ??= emptySearch());
   const now = g.s.time;
   if (S.swept.length !== SG * SG) S.swept = new Array(SG * SG).fill(0);
-  // cells the army is walking through count as searched
-  for (const u of front) { const c = ((u.y / SEARCH_CELL) | 0) * SG + ((u.x / SEARCH_CELL) | 0); if (c >= 0 && c < S.swept.length) S.swept[c] = now; }
+  // a cell counts as searched once someone has stood near its middle, or has crossed it when most of it is known ground
+  const info = new Map<number, ReturnType<typeof cellInfo>>();
+  for (const u of front) {
+    const c = ((u.y / SEARCH_CELL) | 0) * SG + ((u.x / SEARCH_CELL) | 0);
+    if (c < 0 || c >= S.swept.length) continue;
+    let q = info.get(c);
+    if (!q) info.set(c, q = cellInfo(g, c));
+    if (Math.hypot(u.x - q.x, u.y - q.y) < 5 || q.unexplored <= q.land * 0.2) S.swept[c] = now;
+  }
   const k = front.length >= 18 ? 3 : front.length >= 10 ? 2 : 1;
   const groups: Unit[][] = [];
   for (let i = 0; i < k; i++) groups.push([]);
@@ -155,19 +162,22 @@ export function searchFor(g: Game, C: CampaignAuto, tp: Player, front: Unit[]): 
   for (let gi = 0; gi < k; gi++) {
     const us = groups[gi];
     let c = S.cells[gi] ?? -1;
-    const done = c < 0 || S.swept[c] >= (S.at[gi] ?? 0) + 1 || now - (S.at[gi] ?? 0) > GIVE_UP;
+    const done = c < 0 || S.swept[c] >= (S.at[gi] ?? 0) + 1 || now > (S.by?.[gi] ?? (S.at[gi] ?? 0) + GIVE_UP);
     if (done) {
       if (c >= 0) S.swept[c] = Math.max(S.swept[c], now); // reached or given up: either way not again soon
       const cen = centroid(us);
       const taken = S.cells.filter((x, j) => j !== gi && x >= 0);
       let best = -1, bs = 1e9;
       for (let cell = 0; cell < SG * SG; cell++) {
-        if (S.swept[cell] && now - S.swept[cell] < RESWEEP) continue;
-        const inf = cellInfo(g, cell);
+        const inf = cellInfo(g, cell), dark = inf.land ? inf.unexplored / inf.land : 0;
         if (inf.land < 3 || inf.visible >= inf.land) continue; // water, or in plain view already
+        // someone who only brushed the edge of a cell has not searched it: go back soon while much of it is still dark
+        if (S.swept[cell] && now - S.swept[cell] < (dark > 0.3 ? 60 : RESWEEP)) continue;
         if (taken.some((t) => { const o = cellInfo(g, t); return Math.hypot(o.x - inf.x, o.y - inf.y) < SEARCH_CELL * 2; })) continue;
         const d0 = Math.min(...origins.map((o) => Math.hypot(o.x - inf.x, o.y - inf.y)));
-        const sc = d0 + 0.5 * Math.hypot(cen.x - inf.x, cen.y - inf.y) - 40 * (inf.unexplored / inf.land) + (S.swept[cell] ? 20 : 0);
+        // ground nobody has walked yet always comes before a second look, so the sweep reaches the far corners;
+        // after that, what is still mostly dark, then whatever was searched longest ago
+        const sc = S.swept[cell] ? 1e4 + S.swept[cell] - 3000 * dark + 4 * Math.hypot(cen.x - inf.x, cen.y - inf.y) : d0 + 0.5 * Math.hypot(cen.x - inf.x, cen.y - inf.y) - 40 * dark;
         if (sc < bs) { bs = sc; best = cell; }
       }
       if (best < 0) { // the whole map has been searched lately: start again
@@ -175,6 +185,8 @@ export function searchFor(g: Game, C: CampaignAuto, tp: Player, front: Unit[]): 
         best = -1;
       }
       c = best; S.cells[gi] = c; S.at[gi] = now;
+      const to = c >= 0 ? cellInfo(g, c) : cen;
+      (S.by ??= [])[gi] = now + GIVE_UP + Math.hypot(cen.x - to.x, cen.y - to.y) / MARCH;
     }
     if (c < 0) continue;
     const inf = cellInfo(g, c);
@@ -183,7 +195,7 @@ export function searchFor(g: Game, C: CampaignAuto, tp: Player, front: Unit[]): 
   }
   return k;
 }
-export function endSearch(C: CampaignAuto) { const S = (C.search ??= emptySearch()); S.cells = []; S.at = []; }
+export function endSearch(C: CampaignAuto) { const S = (C.search ??= emptySearch()); S.cells = []; S.at = []; S.by = undefined; }
 
 /** Strength of the target's forces the player can see around a point. */
 function enemyNear(g: Game, tp: Player, x: number, y: number, r: number): { worth: number; units: Unit[] } {

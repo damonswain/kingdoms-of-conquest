@@ -161,7 +161,7 @@ export class Renderer {
   private fogImg: ImageData | null = null;
   private fx: Fx[] = [];
   /** Buildings that have fallen: their ruins lie on the ground for a while (game seconds). */
-  private ruins: { type: string; civ: string; age: number; variant: string; x: number; y: number; t: number }[] = [];
+  private ruins: { type: string; civ: string; age: number; variant: string; x: number; y: number; t: number; seen: boolean }[] = [];
   private parts: Particle[] = [];
   /** Arrows in flight last frame, so one that lands can leave a shaft stuck in the ground. */
   /** Units drawn before a building that stands in front of them; shown through it as a silhouette after everything stands (seeThrough). */
@@ -245,7 +245,7 @@ export class Renderer {
       if (this.fx.length > 400) this.fx.splice(0, 100);
       if (e.kind === 'rubble' && e.btype && g && BUILDINGS[e.btype] && !BUILDINGS[e.btype].wall && !BUILDINGS[e.btype].walkable) {
         const c = BUILDINGS[e.btype], pl = g.s.players[e.owner ?? 0], x = Math.round(e.x - c.w / 2), y = Math.round(e.y - c.h / 2);
-        if (pl) { this.ruins.push({ type: e.btype, civ: pl.civ, age: pl.age, variant: e.btype === 'house' ? this.houseVariant(g, x, y) : '', x, y, t: g.s.time }); if (this.ruins.length > 40) this.ruins.shift(); }
+        if (pl) { this.ruins.push({ type: e.btype, civ: pl.civ, age: pl.age, variant: e.btype === 'house' ? this.houseVariant(g, x, y) : '', x, y, t: g.s.time, seen: false }); if (this.ruins.length > 40) this.ruins.shift(); }
       }
       if (!this.gfx.particles) return;
       if (e.kind === 'rubble') this.burst(e.x, e.y, 26, ['#8a7f70', '#6b6258', '#b8a888', '#5a4326'], 3.4, 1.4);
@@ -1067,6 +1067,8 @@ export class Renderer {
       for (let dy = 0; dy < c.h && !built; dy++) for (let dx = 0; dx < c.w; dx++) if (g.tileB[(r.y + dy) * W + r.x + dx]) { built = true; break; }
       if (age > RUIN_LIFE || built) { this.ruins.splice(i, 1); continue; }
       if (r.x + c.w < vx0 - 1 || r.x > vx1 + 1 || r.y + c.h < vy0 - 2 || r.y > vy1 + 4 || !exp[r.y * W + r.x]) continue;
+      // a ruin is news: it appears only once the player has had eyes on the spot
+      if (!r.seen) { for (let dy = 0; dy < c.h && !r.seen; dy++) for (let dx = 0; dx < c.w; dx++) if (vis[(r.y + dy) * W + r.x + dx]) { r.seen = true; break; } if (!r.seen) continue; }
       const bt = btop(r.type);
       ctx.globalAlpha = Math.min(1, (RUIN_LIFE - age) / 20);
       ctx.drawImage(ruinSprite(r.type, r.civ, r.age, r.variant), sx(r.x), sy(r.y) - bt * k, c.w * ts, (c.h * TILE + bt) * k);
@@ -1183,7 +1185,14 @@ export class Renderer {
     }
 
     // fog of war (one texel per tile, softened, and smoothed again when scaled up)
-    if (s.settings.fog && !s.settings.dev.revealed) { this.updateFog(g); ctx.drawImage(this.fog, ox, oy, W * ts, H * ts); }
+    if (s.settings.fog && !s.settings.dev.revealed) {
+      this.updateFog(g); ctx.drawImage(this.fog, ox, oy, W * ts, H * ts);
+      // the scaled fog fades out over the map's last pixel: cover the rim so no strip of ground shows through
+      ctx.fillStyle = '#07090e';
+      const ex = ox + W * ts, ey = oy + H * ts;
+      if (ex < cw + 2) ctx.fillRect(ex - 1.5, 0, cw - ex + 2, chh); if (ey < chh + 2) ctx.fillRect(0, ey - 1.5, cw, chh - ey + 2);
+      if (ox > -2) ctx.fillRect(0, 0, ox + 1.5, chh); if (oy > -2) ctx.fillRect(0, 0, cw, oy + 1.5);
+    }
 
     // ---- overlays: protected areas, posts, rally points, order markers, ghosts, selection box ----
     for (const a of o.areas) {

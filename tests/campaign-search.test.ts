@@ -73,3 +73,34 @@ describe('a conquest hunts down the last of the enemy', () => {
     expect(sameState(g, g2)).toBe('');
   }, 60000);
 });
+
+describe('the search covers the whole map', () => {
+  it.each([12345, 777])('finds two villagers hidden in far corners (seed %i)', (seed) => {
+    const g = testGame((s) => { s.fog = true; }, seed);
+    const tp = g.s.players[1], me = g.human;
+    for (const b of g.s.buildings.filter((b) => b.owner === 1)) destroyBuilding(g, b, true);
+    for (const u of g.s.units.filter((u) => u.owner === 1)) killUnit(g, u, null);
+    g.s.units = g.s.units.filter((u) => !u.dead); g.rebuild();
+    const corners = [[12, 12], [W - 14, 12], [12, W - 14], [W - 14, W - 14]].filter(([x, y]) => Math.hypot(x - me.startX, y - me.startY) > 100).slice(0, 2);
+    for (const [x, y] of corners) { const f = g.nearestFree(x, y, 1, 10)!; soldier(g, 'villager', 1, f.x, f.y); }
+    const army = [];
+    for (let i = 0; i < 15; i++) { const p = g.nearestFree(me.startX + 5 + (i % 4), me.startY + 5 + ((i / 4) | 0), 0, 8)!; army.push(soldier(g, 'knight', 0, p.x, p.y)); }
+    assignUnits(g, army.map((u) => u.id), 'army');
+    const C = g.s.auto.campaign;
+    C.target = 1; C.strategy = 'conquest'; C.minSize = 10;
+    setSystem(g, 'campaign', true);
+    for (let s = 0; s < 30 * 60 && tp.alive; s++) run(g, 1);
+    expect(tp.alive).toBe(false);
+  });
+  it('once the enemy is beaten the whole army comes home', () => {
+    const { g, tp, army } = hideout();
+    const me = g.human;
+    g.s.auto.army.rally = { x: me.startX + 8, y: me.startY + 8 };
+    setSystem(g, 'campaign', true);
+    for (let s = 0; s < 15 * 60 && tp.alive; s++) run(g, 1);
+    expect(tp.alive).toBe(false);
+    run(g, 180);
+    const home = army.filter((u) => !u.dead && Math.hypot(u.x - me.startX, u.y - me.startY) < 25).length;
+    expect(home).toBe(army.filter((u) => !u.dead).length);
+  });
+});

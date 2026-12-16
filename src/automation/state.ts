@@ -87,6 +87,8 @@ export interface CampaignSearch {
   cells: number[];
   /** Game time each group was given its cell. */
   at: number[];
+  /** Game time by which each group must have reached its cell. */
+  by?: number[];
   /** Game time the army last walked through each cell (0 = never). */
   swept: number[];
   /** Where the target's buildings or people were last seen, newest first. */
